@@ -68,7 +68,8 @@ func run() error {
 
 	syncGroupsOnStartup(ctx, db, sdpSvc, logger)
 
-	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger)
+	tasksProvider := bot.NewTasksProvider(sdpSvc, cfg.RequestsPerPage, logger)
+	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger, tasksProvider)
 
 	opts := []tgbot.Option{
 		tgbot.WithDefaultHandler(router.DefaultHandler),

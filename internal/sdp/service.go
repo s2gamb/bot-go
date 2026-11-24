@@ -179,6 +179,41 @@ func (s *Service) GetRequest(ctx context.Context, userToken string, ticketID str
 	return cli.Requests.Get(ctx, ticketID)
 }
 
+// ListTasks fetches tasks associated with a ticket using the technician's own authtoken.
+func (s *Service) ListTasks(
+	ctx context.Context,
+	userToken string,
+	ticketID string,
+	page, perPage int,
+) (*sdp.TaskListResponse[map[string]any], error) {
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 {
+		perPage = 8
+	}
+
+	cli, err := s.ClientForToken(userToken)
+	if err != nil {
+		return nil, err
+	}
+
+	return cli.Requests.ListTasks(ctx, ticketID, &sdp.ListOptions{
+		Page:     page,
+		RowCount: perPage,
+	})
+}
+
+// GetTask fetches a single task associated with a ticket using the technician's own authtoken.
+func (s *Service) GetTask(ctx context.Context, userToken, ticketID, taskID string) (*sdp.DefaultTask, error) {
+	cli, err := s.ClientForToken(userToken)
+	if err != nil {
+		return nil, err
+	}
+
+	return cli.Requests.GetTask(ctx, ticketID, taskID)
+}
+
 // TicketWebURL returns the direct SupportCenter Plus web UI URL for a ticket ID.
 func (s *Service) TicketWebURL(ticketID string) string {
 	return fmt.Sprintf("%s/WorkOrder.do?woMode=viewWO&woID=%s", s.baseURL, url.QueryEscape(ticketID))

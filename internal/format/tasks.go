@@ -1,0 +1,122 @@
+package format
+
+import (
+	"fmt"
+	stdhtml "html"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/s2gamb/sdp-go"
+)
+
+// FormatTaskButtonLabel produces a concise single-line label for a task inline button.
+func FormatTaskButtonLabel(task sdp.DefaultTask) string {
+	title := strings.TrimSpace(task.Title)
+	if title == "" {
+		title = "(no title)"
+	}
+	title = strings.Join(strings.Fields(title), " ")
+
+	emoji := statusEmoji(task.Status)
+	full := fmt.Sprintf("#%s %s %s", task.ID, emoji, title)
+
+	runeLen := utf8.RuneCountInString(full)
+	if runeLen < maxButtonLabelRunes {
+		return full + strings.Repeat(" ", maxButtonLabelRunes-runeLen-1) + "."
+	}
+	if runeLen == maxButtonLabelRunes {
+		return full
+	}
+
+	runes := []rune(full)
+	return string(runes[:maxButtonLabelRunes-1]) + "…"
+}
+
+// FormatTaskListHeader builds the Telegram HTML message text for a ticket's task list screen.
+func FormatTaskListHeader(ticketID string, page int, count int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "✅ <b>Tasks for Ticket #%s</b> — Page %d\n", stdhtml.EscapeString(ticketID), page)
+	if count == 0 {
+		b.WriteString("\n<i>No tasks found for this ticket.</i>")
+	} else {
+		fmt.Fprintf(&b, "<i>Select a task below to view details (%d shown):</i>", count)
+	}
+	return b.String()
+}
+
+// FormatTaskDetail renders a single task's metadata and sanitized description in Telegram HTML.
+func FormatTaskDetail(ticketID string, task *sdp.DefaultTask) string {
+	if task == nil {
+		return "<i>Task data unavailable.</i>"
+	}
+
+	title := strings.TrimSpace(task.Title)
+	if title == "" {
+		title = "(no title)"
+	}
+
+	var meta strings.Builder
+	fmt.Fprintf(&meta, "✅ <b>Task #%s</b> (Ticket #%s)\n<b>%s</b>\n\n",
+		stdhtml.EscapeString(task.ID),
+		stdhtml.EscapeString(ticketID),
+		stdhtml.EscapeString(title),
+	)
+
+	statusStr := formatRef(getStatusRef(task.Status), "Unknown")
+	if task.IsCancelled {
+		statusStr += " (Cancelled)"
+	}
+	writeField(&meta, "Status", fmt.Sprintf("%s %s", statusEmoji(task.Status), statusStr))
+	writeField(&meta, "Owner", formatUserRef(task.Owner, "Unassigned"))
+	if task.Group != nil && strings.TrimSpace(task.Group.Name) != "" {
+		writeField(&meta, "Group", formatRef(task.Group, ""))
+	}
+	if task.Priority != nil && strings.TrimSpace(task.Priority.Name) != "" {
+		writeField(&meta, "Priority", formatRef(task.Priority, ""))
+	}
+	if task.TaskType != nil && strings.TrimSpace(task.TaskType.Name) != "" {
+		writeField(&meta, "Type", formatRef(task.TaskType, ""))
+	}
+	if task.PercentComplete > 0 {
+		writeField(&meta, "Progress", fmt.Sprintf("%d%%", task.PercentComplete))
+	}
+	if task.CreatedTime != nil {
+		writeField(&meta, "Created", formatSDPTime(task.CreatedTime))
+	}
+	if task.ScheduledStartTime != nil {
+		writeField(&meta, "Scheduled Start", formatSDPTime(task.ScheduledStartTime))
+	}
+	if task.ScheduledEndTime != nil {
+		writeField(&meta, "Scheduled End", formatSDPTime(task.ScheduledEndTime))
+	}
+	if task.ActualStartTime != nil {
+		writeField(&meta, "Actual Start", formatSDPTime(task.ActualStartTime))
+	}
+	if task.ActualEndTime != nil {
+		writeField(&meta, "Actual End", formatSDPTime(task.ActualEndTime))
+	}
+
+	meta.WriteString("\n<b>Description:</b>\n")
+
+	var desc string
+	if task.Description != nil && strings.TrimSpace(*task.Description) != "" {
+		desc = SanitizeAndTruncateHTML(*task.Description, maxDetailDescRunes)
+	}
+	if desc == "" {
+		desc = "<i>No description provided.</i>"
+	}
+
+	result := meta.String() + desc
+	if utf8.RuneCountInString(result) > telegramMaxRunes {
+		budget := maxDetailDescRunes - (utf8.RuneCountInString(result) - telegramMaxRunes) - 100
+		if budget < 200 {
+			budget = 200
+		}
+		if task.Description != nil {
+			desc = SanitizeAndTruncateHTML(*task.Description, budget)
+		}
+		result = meta.String() + desc
+	}
+
+	return result
+}

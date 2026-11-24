@@ -91,26 +91,39 @@ func DecodeDetailCallback(data string) (string, sdp.FilterKind, int, bool) {
 
 // EncodeActionCallback builds callback_data for a pluggable v2 detail sub-dialog action.
 func EncodeActionCallback(actionID, ticketID string, filter sdp.FilterKind, page int) string {
+	return EncodeActionSubCallback(actionID, ticketID, filter, page, "")
+}
+
+// EncodeActionSubCallback builds callback_data for a pluggable v2 detail sub-dialog action
+// with an optional provider-specific sub-payload: "a:<actionID>:<ticketID>:<filter>:<page>[:<sub>]".
+func EncodeActionSubCallback(actionID, ticketID string, filter sdp.FilterKind, page int, sub string) string {
 	if page < 1 {
 		page = 1
 	}
-	return truncateCallback(fmt.Sprintf("%s%s:%s:%s:%d", PrefixDetailAction, actionID, ticketID, sdp.ParseFilterKind(string(filter)), page))
+	base := fmt.Sprintf("%s%s:%s:%s:%d", PrefixDetailAction, actionID, ticketID, sdp.ParseFilterKind(string(filter)), page)
+	if sub != "" {
+		base += ":" + sub
+	}
+	return truncateCallback(base)
 }
 
-// DecodeActionCallback parses "a:<actionID>:<ticketID>:<filter>:<page>".
-func DecodeActionCallback(data string) (string, string, sdp.FilterKind, int, bool) {
+// DecodeActionCallback parses "a:<actionID>:<ticketID>:<filter>:<page>[:<sub>]".
+func DecodeActionCallback(data string) (actionID, ticketID string, filter sdp.FilterKind, page int, sub string, valid bool) {
 	if !strings.HasPrefix(data, PrefixDetailAction) {
-		return "", "", "", 0, false
+		return "", "", "", 0, "", false
 	}
-	parts := strings.Split(strings.TrimPrefix(data, PrefixDetailAction), ":")
-	if len(parts) != 4 || parts[0] == "" || parts[1] == "" {
-		return "", "", "", 0, false
+	parts := strings.SplitN(strings.TrimPrefix(data, PrefixDetailAction), ":", 5)
+	if len(parts) < 4 || parts[0] == "" || parts[1] == "" {
+		return "", "", "", 0, "", false
 	}
-	page, err := strconv.Atoi(parts[3])
-	if err != nil || page < 1 {
-		return "", "", "", 0, false
+	p, err := strconv.Atoi(parts[3])
+	if err != nil || p < 1 {
+		return "", "", "", 0, "", false
 	}
-	return parts[0], parts[1], sdp.ParseFilterKind(parts[2]), page, true
+	if len(parts) == 5 {
+		sub = parts[4]
+	}
+	return parts[0], parts[1], sdp.ParseFilterKind(parts[2]), p, sub, true
 }
 
 func truncateCallback(s string) string {

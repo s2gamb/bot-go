@@ -8,26 +8,34 @@ import (
 	"github.com/s2gamb/bot-go/internal/format"
 	"github.com/s2gamb/bot-go/internal/sdp"
 	"github.com/s2gamb/bot-go/internal/store"
+	sdpapi "github.com/s2gamb/sdp-go"
 )
+
+// ActionContext carries all request, auth, navigation, and Telegram message context
+// passed to a DetailActionProvider when handling a callback.
+type ActionContext struct {
+	Bot          *tgbot.Bot
+	Callback     *models.CallbackQuery
+	ChatID       int64
+	MessageID    int
+	Tech         *store.TechnicianRecord
+	Token        string
+	TicketID     string
+	Filter       sdp.FilterKind
+	Page         int
+	Sub          string
+	HandleSDPErr func(ctx context.Context, err error)
+}
 
 // DetailActionProvider defines an extension point for pluggable sub-dialogs on the ticket detail view
 // (e.g., Tasks, Notes & Conversations, Time Entries, Resolution, Image Viewing in v2).
 type DetailActionProvider interface {
-	// ID returns a short unique identifier used in callback_data ("a:<ID>:<ticketID>:<filter>:<page>").
+	// ID returns a short unique identifier used in callback_data ("a:<ID>:<ticketID>:<filter>:<page>[:<sub>]").
 	ID() string
 	// Button returns the inline button to display on the ticket detail view, or nil if not applicable.
-	Button(ticketID string, filter sdp.FilterKind, page int) *models.InlineKeyboardButton
-	// Handle processes the callback when the technician clicks the provider's button.
-	Handle(
-		ctx context.Context,
-		b *tgbot.Bot,
-		cq *models.CallbackQuery,
-		tech *store.TechnicianRecord,
-		token string,
-		ticketID string,
-		filter sdp.FilterKind,
-		page int,
-	)
+	Button(req *sdpapi.DefaultRequest, filter sdp.FilterKind, page int) *models.InlineKeyboardButton
+	// Handle processes the callback when the technician interacts with the provider.
+	Handle(ctx context.Context, ac *ActionContext)
 }
 
 func (r *Router) handleDetailCallback(ctx context.Context, b *tgbot.Bot, update *models.Update) {
@@ -73,7 +81,7 @@ func (r *Router) handleDetailCallback(ctx context.Context, b *tgbot.Bot, update 
 		if provider == nil {
 			continue
 		}
-		btn := provider.Button(req.ID, filter, page)
+		btn := provider.Button(req, filter, page)
 		if btn == nil {
 			continue
 		}
@@ -120,7 +128,7 @@ func (r *Router) handleDetailActionCallback(ctx context.Context, b *tgbot.Bot, u
 		return
 	}
 
-	actionID, ticketID, filter, page, valid := DecodeActionCallback(update.CallbackQuery.Data)
+	actionID, ticketID, filter, page, sub, valid := DecodeActionCallback(update.CallbackQuery.Data)
 	if !valid {
 		_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 			CallbackQueryID: update.CallbackQuery.ID,
@@ -138,7 +146,28 @@ func (r *Router) handleDetailActionCallback(ctx context.Context, b *tgbot.Bot, u
 		return
 	}
 
-	provider.Handle(ctx, b, update.CallbackQuery, sess.Record, sess.Token, ticketID, filter, page)
+	chatID, messageID, msgOK := extractCallbackChatAndMessageID(update.CallbackQuery.Message)
+	if !msgOK {
+		return
+	}
+
+	ac := &ActionContext{
+		Bot:       b,
+		Callback:  update.CallbackQuery,
+		ChatID:    chatID,
+		MessageID: messageID,
+		Tech:      sess.Record,
+		Token:     sess.Token,
+		TicketID:  ticketID,
+		Filter:    filter,
+		Page:      page,
+		Sub:       sub,
+		HandleSDPErr: func(errCtx context.Context, err error) {
+			r.handleSDPError(errCtx, b, chatID, messageID, sess.Record.TelegramUserID, err)
+		},
+	}
+
+	provider.Handle(ctx, ac)
 }
 
 func (r *Router) handleSDPError(ctx context.Context, b *tgbot.Bot, chatID int64, editMessageID int, userID int64, err error) {
