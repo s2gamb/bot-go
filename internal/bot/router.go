@@ -24,6 +24,7 @@ type Router struct {
 	sdp             *sdp.Service
 	requestsPerPage int
 	logger          *slog.Logger
+	dialogs         *DialogManager
 	actionProviders map[string]DetailActionProvider
 	actionOrder     []DetailActionProvider
 }
@@ -48,6 +49,7 @@ func NewRouter(
 		sdp:             sdpSvc,
 		requestsPerPage: requestsPerPage,
 		logger:          logger,
+		dialogs:         NewDialogManager(defaultDialogTTL),
 		actionProviders: make(map[string]DetailActionProvider, len(providers)),
 		actionOrder:     providers,
 	}
@@ -68,6 +70,7 @@ func (r *Router) Register(b *tgbot.Bot) {
 
 	// Protected DM commands
 	b.RegisterHandler(tgbot.HandlerTypeMessageText, "start", tgbot.MatchTypeCommand, r.dmOnly(r.requireAuth(r.handleStartCommand)))
+	b.RegisterHandler(tgbot.HandlerTypeMessageText, "cancel", tgbot.MatchTypeCommand, r.dmOnly(r.requireAuth(r.handleCancelCommand)))
 
 	// Callback queries
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, CallbackNoop, tgbot.MatchTypeExact, r.dmOnly(r.handleNoopCallback))
@@ -77,7 +80,8 @@ func (r *Router) Register(b *tgbot.Bot) {
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixDetailAction, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleDetailActionCallback)))
 }
 
-// DefaultHandler handles unmatched updates gracefully in private DMs.
+// DefaultHandler handles unmatched updates gracefully in private DMs and dispatches
+// follow-up text messages to any active TextInputProvider dialog.
 func (r *Router) DefaultHandler(ctx context.Context, b *tgbot.Bot, update *models.Update) {
 	if !isPrivateUpdate(update) {
 		return
@@ -86,7 +90,105 @@ func (r *Router) DefaultHandler(ctx context.Context, b *tgbot.Bot, update *model
 		_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 			CallbackQueryID: update.CallbackQuery.ID,
 		})
+		return
 	}
+	if update.Message != nil && update.Message.From != nil && update.Message.Text != "" {
+		userID := update.Message.From.ID
+		dlg, ok := r.dialogs.Get(userID)
+		if !ok {
+			return
+		}
+		provider, exists := r.actionProviders[dlg.ActionID]
+		if !exists {
+			r.dialogs.Clear(userID)
+			return
+		}
+		tip, ok := provider.(TextInputProvider)
+		if !ok {
+			r.dialogs.Clear(userID)
+			return
+		}
+
+		rec, token, err := r.store.GetWithToken(ctx, userID)
+		if err != nil {
+			r.dialogs.Clear(userID)
+			if errors.Is(err, store.ErrNotFound) {
+				r.sendAuthPrompt(ctx, b, update.Message.Chat.ID, userID)
+				return
+			}
+			r.logger.Error("failed to load technician token during dialog", "telegram_user_id", userID, "err", err)
+			_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{
+				ChatID:    update.Message.Chat.ID,
+				ParseMode: models.ParseModeHTML,
+				Text:      "⚠️ Failed to read your stored credentials. Please re-authenticate using <code>/auth &lt;your_api_token&gt;</code>.",
+			})
+			return
+		}
+
+		tc := &TextContext{
+			Bot:     b,
+			Message: update.Message,
+			Tech:    rec,
+			Token:   token,
+			Dialog:  dlg,
+			Dialogs: r.dialogs,
+			HandleSDPErr: func(errCtx context.Context, sdpErr error) {
+				r.handleSDPError(errCtx, b, dlg.ChatID, dlg.EditMessageID, rec.TelegramUserID, sdpErr)
+			},
+		}
+		tip.HandleText(ctx, tc)
+	}
+}
+
+func (r *Router) handleCancelCommand(ctx context.Context, b *tgbot.Bot, update *models.Update) {
+	if update.Message == nil || update.Message.From == nil {
+		return
+	}
+	sess, ok := sessionFromContext(ctx)
+	if !ok {
+		return
+	}
+
+	userID := sess.Record.TelegramUserID
+	dlg, existed := r.dialogs.Clear(userID)
+	if !existed {
+		_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{
+			ChatID:    update.Message.Chat.ID,
+			ParseMode: models.ParseModeHTML,
+			Text:      "ℹ️ No active input to cancel.",
+		})
+		return
+	}
+
+	// Best-effort cleanup of the /cancel command message to keep the DM clean.
+	_, _ = b.DeleteMessage(ctx, &tgbot.DeleteMessageParams{
+		ChatID:    update.Message.Chat.ID,
+		MessageID: update.Message.ID,
+	})
+
+	if provider, exists := r.actionProviders[dlg.ActionID]; exists {
+		if tip, ok := provider.(TextInputProvider); ok {
+			tc := &TextContext{
+				Bot:     b,
+				Message: update.Message,
+				Tech:    sess.Record,
+				Token:   sess.Token,
+				Dialog:  dlg,
+				Dialogs: r.dialogs,
+				HandleSDPErr: func(errCtx context.Context, sdpErr error) {
+					r.handleSDPError(errCtx, b, dlg.ChatID, dlg.EditMessageID, userID, sdpErr)
+				},
+			}
+			tip.HandleCancel(ctx, tc)
+			return
+		}
+	}
+
+	_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{
+		ChatID:    update.Message.Chat.ID,
+		ParseMode: models.ParseModeHTML,
+		Text:      "❌ Action cancelled.",
+	})
 }
 
 // dmOnly ensures the handler only runs for private 1-on-1 DMs.

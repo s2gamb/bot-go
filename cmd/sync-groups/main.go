@@ -82,4 +82,22 @@ func main() {
 
 	fmt.Printf("Synced %d technician-group memberships (%d technicians across %d support groups) into %s\n",
 		len(rows), len(techsSeen), len(groupsSeen), dbPath)
+
+	reps, err := sdpSvc.FetchSupportReps(ctx)
+	if err != nil {
+		log.Fatalf("fetch support reps: %v", err)
+	}
+	repRows := make([]store.SupportRep, 0, len(reps))
+	for _, r := range reps {
+		repRows = append(repRows, store.SupportRep{
+			SDPTechnicianID: r.SDPTechnicianID,
+			Name:            r.Name,
+			LoginName:       r.LoginName,
+		})
+	}
+	if err := store.NewSupportRepStore(db).ReplaceAll(ctx, repRows); err != nil {
+		log.Fatalf("save support reps: %v", err)
+	}
+
+	fmt.Printf("Synced %d support reps (with non-empty login_name) into %s\n", len(repRows), dbPath)
 }

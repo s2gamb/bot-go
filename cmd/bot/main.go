@@ -67,8 +67,10 @@ func run() error {
 	}
 
 	syncGroupsOnStartup(ctx, db, sdpSvc, logger)
+	syncSupportRepsOnStartup(ctx, db, sdpSvc, logger)
 
-	tasksProvider := bot.NewTasksProvider(sdpSvc, cfg.RequestsPerPage, logger)
+	repStore := store.NewSupportRepStore(db)
+	tasksProvider := bot.NewTasksProvider(sdpSvc, repStore, cfg.RequestsPerPage, logger)
 	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger, tasksProvider)
 
 	opts := []tgbot.Option{
@@ -167,4 +169,31 @@ func syncGroupsOnStartup(ctx context.Context, db *sql.DB, sdpSvc *sdp.Service, l
 	}
 
 	logger.Info("synced technician support groups on startup", "memberships", len(rows))
+}
+
+func syncSupportRepsOnStartup(ctx context.Context, db *sql.DB, sdpSvc *sdp.Service, logger *slog.Logger) {
+	syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	reps, err := sdpSvc.FetchSupportReps(syncCtx)
+	if err != nil {
+		logger.Warn("startup support reps sync failed; 'Change Technician' picker may be stale or empty", "err", err)
+		return
+	}
+
+	rows := make([]store.SupportRep, 0, len(reps))
+	for _, r := range reps {
+		rows = append(rows, store.SupportRep{
+			SDPTechnicianID: r.SDPTechnicianID,
+			Name:            r.Name,
+			LoginName:       r.LoginName,
+		})
+	}
+
+	if err := store.NewSupportRepStore(db).ReplaceAll(syncCtx, rows); err != nil {
+		logger.Warn("failed to persist startup support reps sync", "err", err)
+		return
+	}
+
+	logger.Info("synced support reps on startup", "count", len(rows))
 }

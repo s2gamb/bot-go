@@ -132,6 +132,7 @@ func (r *Router) handleLogoutCommand(ctx context.Context, b *tgbot.Bot, update *
 	}
 	chatID := update.Message.Chat.ID
 	userID := update.Message.From.ID
+	r.dialogs.Clear(userID)
 
 	err := r.store.Delete(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {

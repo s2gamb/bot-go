@@ -214,6 +214,113 @@ func (s *Service) GetTask(ctx context.Context, userToken, ticketID, taskID strin
 	return cli.Requests.GetTask(ctx, ticketID, taskID)
 }
 
+// SupportRepInfo represents an active SupportCenter Plus technician with a non-empty login_name.
+type SupportRepInfo struct {
+	SDPTechnicianID string
+	Name            string
+	LoginName       string
+}
+
+// FetchSupportReps fetches all active SupportCenter Plus technicians with a non-empty login_name
+// via the service token.
+func (s *Service) FetchSupportReps(ctx context.Context) ([]SupportRepInfo, error) {
+	var reps []SupportRepInfo
+	page := 1
+	const rowCount = 100
+
+	for {
+		listResp, err := s.serviceClient.Technicians.List(ctx, &sdp.ListOptions{
+			Page:     page,
+			RowCount: rowCount,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list technicians (page %d): %w", page, err)
+		}
+
+		for _, tech := range listResp.Technicians {
+			id := strings.TrimSpace(tech.ID)
+			login := strings.TrimSpace(tech.LoginName)
+			if id == "" || login == "" {
+				continue
+			}
+			if status := strings.TrimSpace(tech.Status); status != "" && !strings.EqualFold(status, "ACTIVE") {
+				continue
+			}
+			name := strings.TrimSpace(tech.Name)
+			if name == "" {
+				name = login
+			}
+			reps = append(reps, SupportRepInfo{
+				SDPTechnicianID: id,
+				Name:            name,
+				LoginName:       login,
+			})
+		}
+
+		if !listResp.ListInfo.HasMoreRows {
+			break
+		}
+		page++
+	}
+
+	return reps, nil
+}
+
+// CreateTask creates a new task under a ticket using the technician's own authtoken,
+// assigning it to ownerTechID with StatusOpen ("Открыта").
+// Note: SupportCenter Plus inherits the account from the parent request and rejects "account" as read-only.
+func (s *Service) CreateTask(
+	ctx context.Context,
+	userToken string,
+	ticketID string,
+	title string,
+	ownerTechID string,
+) (*sdp.DefaultTask, error) {
+	cli, err := s.ClientForToken(userToken)
+	if err != nil {
+		return nil, err
+	}
+
+	payload := map[string]any{
+		"title": title,
+		"status": map[string]any{
+			"name": StatusOpen,
+		},
+	}
+	if ownerTechID != "" {
+		payload["owner"] = map[string]any{
+			"id": ownerTechID,
+		}
+	}
+
+	return cli.Requests.CreateTask(ctx, ticketID, payload)
+}
+
+// UpdateTaskOwner updates (or clears, when ownerTechID == "") the owner of a request task
+// using the technician's own authtoken.
+func (s *Service) UpdateTaskOwner(
+	ctx context.Context,
+	userToken string,
+	ticketID string,
+	taskID string,
+	ownerTechID string,
+) (*sdp.DefaultTask, error) {
+	cli, err := s.ClientForToken(userToken)
+	if err != nil {
+		return nil, err
+	}
+
+	var ownerVal any
+	if strings.TrimSpace(ownerTechID) != "" {
+		ownerVal = map[string]any{"id": strings.TrimSpace(ownerTechID)}
+	}
+	payload := map[string]any{
+		"owner": ownerVal,
+	}
+
+	return cli.Requests.UpdateTask(ctx, ticketID, taskID, payload)
+}
+
 // TicketWebURL returns the direct SupportCenter Plus web UI URL for a ticket ID.
 func (s *Service) TicketWebURL(ticketID string) string {
 	return fmt.Sprintf("%s/WorkOrder.do?woMode=viewWO&woID=%s", s.baseURL, url.QueryEscape(ticketID))

@@ -24,6 +24,19 @@ type ActionContext struct {
 	Filter       sdp.FilterKind
 	Page         int
 	Sub          string
+	Dialogs      *DialogManager
+	HandleSDPErr func(ctx context.Context, err error)
+}
+
+// TextContext carries context for a TextInputProvider handling a follow-up text message
+// during an active PendingDialog.
+type TextContext struct {
+	Bot          *tgbot.Bot
+	Message      *models.Message
+	Tech         *store.TechnicianRecord
+	Token        string
+	Dialog       *PendingDialog
+	Dialogs      *DialogManager
 	HandleSDPErr func(ctx context.Context, err error)
 }
 
@@ -38,6 +51,14 @@ type DetailActionProvider interface {
 	Handle(ctx context.Context, ac *ActionContext)
 }
 
+// TextInputProvider is an optional interface implemented by DetailActionProviders that
+// accept follow-up text messages during an active PendingDialog.
+type TextInputProvider interface {
+	HandleText(ctx context.Context, tc *TextContext)
+	// HandleCancel is called when the technician sends /cancel while a dialog for this provider is active.
+	HandleCancel(ctx context.Context, tc *TextContext)
+}
+
 func (r *Router) handleDetailCallback(ctx context.Context, b *tgbot.Bot, update *models.Update) {
 	if update.CallbackQuery == nil {
 		return
@@ -46,6 +67,7 @@ func (r *Router) handleDetailCallback(ctx context.Context, b *tgbot.Bot, update 
 	if !ok {
 		return
 	}
+	r.dialogs.Clear(sess.Record.TelegramUserID)
 
 	ticketID, filter, page, valid := DecodeDetailCallback(update.CallbackQuery.Data)
 	if !valid {
@@ -162,6 +184,7 @@ func (r *Router) handleDetailActionCallback(ctx context.Context, b *tgbot.Bot, u
 		Filter:    filter,
 		Page:      page,
 		Sub:       sub,
+		Dialogs:   r.dialogs,
 		HandleSDPErr: func(errCtx context.Context, err error) {
 			r.handleSDPError(errCtx, b, chatID, messageID, sess.Record.TelegramUserID, err)
 		},

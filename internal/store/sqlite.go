@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS technician_groups (
 );
 
 CREATE INDEX IF NOT EXISTS idx_technician_groups_tech_id ON technician_groups(sdp_technician_id);
+
+CREATE TABLE IF NOT EXISTS support_reps (
+    sdp_technician_id TEXT PRIMARY KEY,
+    name              TEXT NOT NULL,
+    login_name        TEXT NOT NULL,
+    updated_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_support_reps_name ON support_reps(name COLLATE NOCASE);
 `
 
 // OpenSQLite opens and initializes a SQLite database at dbPath and applies migrations.

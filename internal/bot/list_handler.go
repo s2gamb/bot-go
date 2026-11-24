@@ -19,6 +19,7 @@ func (r *Router) handleStartCommand(ctx context.Context, b *tgbot.Bot, update *m
 	if !ok {
 		return
 	}
+	r.dialogs.Clear(sess.Record.TelegramUserID)
 
 	r.renderList(ctx, b, update.Message.Chat.ID, 0, sess, sdp.FilterMyOpen, 1)
 }
@@ -31,6 +32,7 @@ func (r *Router) handleListCallback(ctx context.Context, b *tgbot.Bot, update *m
 	if !ok {
 		return
 	}
+	r.dialogs.Clear(sess.Record.TelegramUserID)
 
 	filter, page, valid := DecodeListCallback(update.CallbackQuery.Data)
 	if !valid {
@@ -56,6 +58,9 @@ func (r *Router) handleListCallback(ctx context.Context, b *tgbot.Bot, update *m
 func (r *Router) handleFilterPickerCallback(ctx context.Context, b *tgbot.Bot, update *models.Update) {
 	if update.CallbackQuery == nil {
 		return
+	}
+	if sess, ok := sessionFromContext(ctx); ok {
+		r.dialogs.Clear(sess.Record.TelegramUserID)
 	}
 	currentFilter, page, valid := DecodeFilterPickerCallback(update.CallbackQuery.Data)
 	if !valid {
