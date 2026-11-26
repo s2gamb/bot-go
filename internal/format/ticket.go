@@ -137,6 +137,11 @@ func formatStatus(req *sdp.DefaultRequest) string {
 	return status
 }
 
+// StatusEmoji returns the display emoji for a SupportCenter Plus status name.
+func StatusEmoji(statusName string) string {
+	return statusEmoji(&sdp.StatusRef{Ref: sdp.Ref{Name: statusName}})
+}
+
 func statusEmoji(s *sdp.StatusRef) string {
 	if s == nil {
 		return "⚪"

@@ -321,6 +321,82 @@ func (s *Service) UpdateTaskOwner(
 	return cli.Requests.UpdateTask(ctx, ticketID, taskID, payload)
 }
 
+// UpdateTaskStatus updates the status of a request task using the technician's own authtoken.
+func (s *Service) UpdateTaskStatus(
+	ctx context.Context,
+	userToken string,
+	ticketID string,
+	taskID string,
+	statusName string,
+) (*sdp.DefaultTask, error) {
+	cli, err := s.ClientForToken(userToken)
+	if err != nil {
+		return nil, err
+	}
+
+	payload := map[string]any{
+		"status": map[string]any{
+			"name": statusName,
+		},
+	}
+
+	return cli.Requests.UpdateTask(ctx, ticketID, taskID, payload)
+}
+
+// UpdateTaskDescription updates the description of a request task using the technician's own authtoken.
+func (s *Service) UpdateTaskDescription(
+	ctx context.Context,
+	userToken string,
+	ticketID string,
+	taskID string,
+	description string,
+) (*sdp.DefaultTask, error) {
+	cli, err := s.ClientForToken(userToken)
+	if err != nil {
+		return nil, err
+	}
+
+	payload := map[string]any{
+		"description": description,
+	}
+
+	return cli.Requests.UpdateTask(ctx, ticketID, taskID, payload)
+}
+
+// CompleteTaskWithDescription sets a task's description and marks its status as StatusCompleted ("Выполнена")
+// in a single PUT request using the technician's own authtoken.
+func (s *Service) CompleteTaskWithDescription(
+	ctx context.Context,
+	userToken string,
+	ticketID string,
+	taskID string,
+	description string,
+) (*sdp.DefaultTask, error) {
+	cli, err := s.ClientForToken(userToken)
+	if err != nil {
+		return nil, err
+	}
+
+	payload := map[string]any{
+		"description": description,
+		"status": map[string]any{
+			"name": StatusCompleted,
+		},
+	}
+
+	return cli.Requests.UpdateTask(ctx, ticketID, taskID, payload)
+}
+
+// DeleteTask deletes a request task using the technician's own authtoken.
+func (s *Service) DeleteTask(ctx context.Context, userToken, ticketID, taskID string) error {
+	cli, err := s.ClientForToken(userToken)
+	if err != nil {
+		return err
+	}
+
+	return cli.Requests.DeleteTask(ctx, ticketID, taskID)
+}
+
 // TicketWebURL returns the direct SupportCenter Plus web UI URL for a ticket ID.
 func (s *Service) TicketWebURL(ticketID string) string {
 	return fmt.Sprintf("%s/WorkOrder.do?woMode=viewWO&woID=%s", s.baseURL, url.QueryEscape(ticketID))

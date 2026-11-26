@@ -907,15 +907,34 @@ func TestTasksProvider_ChangeTechnicianFlow(t *testing.T) {
 		})
 	}
 
-	// Step 1: Task detail includes "👤 Change Technician" button
+	// Step 1: Task detail includes "✏️ Edit" button
 	sendCB(1, "a:tsk:606:my:1:v:501:1")
 	tgMu.Lock()
-	if !strings.Contains(lastEditTxt, "Change Technician") || !strings.Contains(lastEditTxt, "a:tsk:606:my:1:ot:501:1:1") {
-		t.Fatalf("expected Change Technician button on task detail, got: %s", lastEditTxt)
+	if !strings.Contains(lastEditTxt, "Edit") || !strings.Contains(lastEditTxt, "a:tsk:606:my:1:ed:501:1") {
+		t.Fatalf("expected Edit button on task detail, got: %s", lastEditTxt)
 	}
 	tgMu.Unlock()
 
-	// Step 2: Open owner picker page 1 -> shows ✓ Alice Tech, Bob Tech, Unassign, Next » (page 2), Back to Task
+	// Step 1b: Edit menu lists Technician, Status, Description, and Back to Task
+	sendCB(10, "a:tsk:606:my:1:ed:501:1")
+	tgMu.Lock()
+	for _, want := range []string{
+		"Edit Task #501",
+		"Technician",
+		"a:tsk:606:my:1:ot:501:1:1",
+		"Status",
+		"a:tsk:606:my:1:st:501:1",
+		"Description",
+		"a:tsk:606:my:1:ds:501:1",
+		"a:tsk:606:my:1:v:501:1",
+	} {
+		if !strings.Contains(lastEditTxt, want) {
+			t.Fatalf("expected %q in edit menu, got: %s", want, lastEditTxt)
+		}
+	}
+	tgMu.Unlock()
+
+	// Step 2: Open owner picker page 1 -> shows ✓ Alice Tech, Bob Tech, Unassign, Next » (page 2), Back to Edit
 	sendCB(2, "a:tsk:606:my:1:ot:501:1:1")
 	tgMu.Lock()
 	for _, want := range []string{
@@ -926,7 +945,7 @@ func TestTasksProvider_ChangeTechnicianFlow(t *testing.T) {
 		"a:tsk:606:my:1:os:501:1:55",
 		"a:tsk:606:my:1:os:501:1:0",
 		"a:tsk:606:my:1:ot:501:1:2",
-		"a:tsk:606:my:1:v:501:1",
+		"a:tsk:606:my:1:ed:501:1",
 	} {
 		if !strings.Contains(lastEditTxt, want) {
 			t.Fatalf("expected %q in owner picker page 1, got: %s", want, lastEditTxt)
@@ -977,6 +996,634 @@ func TestTasksProvider_ChangeTechnicianFlow(t *testing.T) {
 	}
 	if !strings.Contains(lastEditTxt, "Unassigned") {
 		t.Fatalf("expected refreshed task detail showing Unassigned, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+}
+
+func TestTasksProvider_EditStatusAndDescriptionFlow(t *testing.T) {
+	ctx := context.Background()
+
+	var (
+		mu             sync.Mutex
+		lastUpdateBody string
+		currentStatus  = sdp.StatusInProgress
+		currentDesc    = "Initial description"
+	)
+
+	// 1. Setup mock SupportCenter Plus server
+	sdpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("authtoken") != "alice-valid-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/requests/606/tasks/501":
+			mu.Lock()
+			st := currentStatus
+			desc := currentDesc
+			mu.Unlock()
+			respBytes, _ := json.Marshal(map[string]any{
+				"response_status": map[string]any{"status_code": 2000, "status": "success"},
+				"task": map[string]any{
+					"id":          "501",
+					"title":       "Check power cable",
+					"description": desc,
+					"status":      map[string]any{"id": "1", "name": st},
+					"owner":       map[string]any{"id": "42", "name": "Alice Tech"},
+				},
+			})
+			_, _ = w.Write(respBytes)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v3/requests/606/tasks/501":
+			_ = r.ParseForm()
+			raw := r.FormValue("input_data")
+			mu.Lock()
+			lastUpdateBody = raw
+			var parsed struct {
+				Task struct {
+					Status *struct {
+						Name string `json:"name"`
+					} `json:"status"`
+					Description *string `json:"description"`
+				} `json:"task"`
+			}
+			_ = json.Unmarshal([]byte(raw), &parsed)
+			if parsed.Task.Status != nil && parsed.Task.Status.Name != "" {
+				currentStatus = parsed.Task.Status.Name
+			}
+			if parsed.Task.Description != nil {
+				currentDesc = *parsed.Task.Description
+			}
+			st := currentStatus
+			desc := currentDesc
+			mu.Unlock()
+			respBytes, _ := json.Marshal(map[string]any{
+				"response_status": map[string]any{"status_code": 2000, "status": "success"},
+				"task": map[string]any{
+					"id":          "501",
+					"title":       "Check power cable",
+					"description": desc,
+					"status":      map[string]any{"id": "3", "name": st},
+					"owner":       map[string]any{"id": "42", "name": "Alice Tech"},
+				},
+			})
+			_, _ = w.Write(respBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer sdpSrv.Close()
+
+	// 2. Setup mock Telegram Bot API server
+	var (
+		tgMu            sync.Mutex
+		lastEditTxt     string
+		lastCallbackAns string
+		deletedCount    int
+	)
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		bodyStr := string(bodyBytes)
+
+		tgMu.Lock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			lastEditTxt = bodyStr
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			lastCallbackAns = bodyStr
+		case strings.HasSuffix(r.URL.Path, "/deleteMessage"):
+			deletedCount++
+		}
+		tgMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":999,"is_bot":true,"first_name":"SDPBot"}}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/deleteMessage") || strings.HasSuffix(r.URL.Path, "/answerCallbackQuery") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":10,"date":1700000000,"chat":{"id":777,"type":"private"},"text":"ok"}}`))
+	}))
+	defer tgSrv.Close()
+
+	// 3. Initialize store, sdp service, router
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer db.Close()
+
+	cipher, _ := crypto.NewCipher([]byte("0123456789abcdef0123456789abcdef"))
+	st := store.NewTechnicianStore(db, cipher)
+	if err := st.Upsert(ctx, store.TechnicianRecord{
+		TelegramUserID:    777,
+		SDPTechnicianID:   "42",
+		SDPTechnicianName: "Alice Tech",
+	}, "alice-valid-token"); err != nil {
+		t.Fatalf("Upsert technician failed: %v", err)
+	}
+
+	sdpSvc, err := sdp.NewService(sdpSrv.URL, "svc-token", "udf_tg_id", false)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tasksProvider := NewTasksProvider(sdpSvc, store.NewSupportRepStore(db), 8, logger)
+	router := NewRouter(st, sdpSvc, 8, logger, tasksProvider)
+
+	b, err := tgbot.New("123:TESTTOKEN",
+		tgbot.WithServerURL(tgSrv.URL),
+		tgbot.WithNotAsyncHandlers(),
+		tgbot.WithDefaultHandler(router.DefaultHandler),
+	)
+	if err != nil {
+		t.Fatalf("tgbot.New failed: %v", err)
+	}
+	router.Register(b)
+
+	var mim models.MaybeInaccessibleMessage
+	_ = json.Unmarshal([]byte(`{"message_id":10,"date":1700000000,"chat":{"id":777,"type":"private"}}`), &mim)
+
+	sendCB := func(id int64, data string) {
+		b.ProcessUpdate(ctx, &models.Update{
+			ID: id,
+			CallbackQuery: &models.CallbackQuery{
+				ID:      "cb-ed",
+				From:    models.User{ID: 777},
+				Message: mim,
+				Data:    data,
+			},
+		})
+	}
+	sendText := func(id int64, msgID int, txt string, isCmd bool) {
+		msg := &models.Message{
+			ID:   msgID,
+			From: &models.User{ID: 777},
+			Chat: models.Chat{ID: 777, Type: models.ChatTypePrivate},
+			Text: txt,
+		}
+		if isCmd {
+			msg.Entities = []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: len(txt)},
+			}
+		}
+		b.ProcessUpdate(ctx, &models.Update{ID: id, Message: msg})
+	}
+
+	// Step 1: Open Status picker -> shows ✓ on current status ("В работе") and all 6 statuses
+	sendCB(1, "a:tsk:606:my:1:st:501:1")
+	tgMu.Lock()
+	for _, want := range []string{
+		"Change Status for Task #501",
+		"✓ 🔧 В работе",
+		"Открыта",
+		"Приостановлена",
+		"Выполнена",
+		"Закрыта",
+		"Отменена",
+		"a:tsk:606:my:1:ss:501:1:cm",
+		"a:tsk:606:my:1:ed:501:1",
+	} {
+		if !strings.Contains(lastEditTxt, want) {
+			t.Fatalf("expected %q in status picker, got: %s", want, lastEditTxt)
+		}
+	}
+	tgMu.Unlock()
+
+	// Step 2: Select "Выполнена" (cm) -> PUT status and return to refreshed Task Detail
+	sendCB(2, "a:tsk:606:my:1:ss:501:1:cm")
+	mu.Lock()
+	if !strings.Contains(lastUpdateBody, `"name":"Выполнена"`) {
+		t.Fatalf("expected PUT payload with Выполнена, got: %s", lastUpdateBody)
+	}
+	mu.Unlock()
+	tgMu.Lock()
+	if !strings.Contains(lastCallbackAns, "Status updated") {
+		t.Fatalf("expected Status updated toast, got: %s", lastCallbackAns)
+	}
+	if !strings.Contains(lastEditTxt, "Выполнена") || !strings.Contains(lastEditTxt, "Task #501") {
+		t.Fatalf("expected refreshed task detail with Выполнена, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 3: Start Edit Description dialog
+	sendCB(3, "a:tsk:606:my:1:ds:501:1")
+	if _, ok := router.dialogs.Get(777); !ok {
+		t.Fatal("expected active edit_desc dialog")
+	}
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "Edit Description for Task #501") || !strings.Contains(lastEditTxt, "a:tsk:606:my:1:dsc:501:1") {
+		t.Fatalf("expected edit description prompt, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 4: Oversized description (>4000 runes) keeps dialog active and shows validation error
+	sendText(4, 301, strings.Repeat("x", 4001), false)
+	if _, ok := router.dialogs.Get(777); !ok {
+		t.Fatal("expected dialog to stay active after oversized description")
+	}
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "between 1 and 4000 characters") {
+		t.Fatalf("expected validation hint, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 5: Valid description deletes user message, updates SDP, clears dialog, and lands on Task Detail
+	sendText(5, 302, "Replaced power cord and verified voltage.", false)
+	if _, ok := router.dialogs.Get(777); ok {
+		t.Fatal("expected dialog cleared after description update")
+	}
+	mu.Lock()
+	if !strings.Contains(lastUpdateBody, `"description":"Replaced power cord and verified voltage."`) {
+		t.Fatalf("expected PUT description payload, got: %s", lastUpdateBody)
+	}
+	mu.Unlock()
+	tgMu.Lock()
+	if deletedCount < 2 {
+		t.Fatalf("expected user messages deleted, deletedCount=%d", deletedCount)
+	}
+	for _, want := range []string{
+		"Description updated!",
+		"Task #501",
+		"Replaced power cord and verified voltage.",
+		"a:tsk:606:my:1:ed:501:1",
+	} {
+		if !strings.Contains(lastEditTxt, want) {
+			t.Fatalf("expected %q in updated task detail, got: %s", want, lastEditTxt)
+		}
+	}
+	tgMu.Unlock()
+
+	// Step 6: Cancel description via inline Cancel button -> returns to Edit Menu
+	sendCB(6, "a:tsk:606:my:1:ds:501:1")
+	sendCB(7, "a:tsk:606:my:1:dsc:501:1")
+	if _, ok := router.dialogs.Get(777); ok {
+		t.Fatal("expected dialog cleared on inline Cancel")
+	}
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "Edit Task #501") {
+		t.Fatalf("expected return to Edit Task menu on Cancel, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 7: Cancel description via /cancel -> returns to Edit Menu
+	sendCB(8, "a:tsk:606:my:1:ds:501:1")
+	sendText(9, 303, "/cancel", true)
+	if _, ok := router.dialogs.Get(777); ok {
+		t.Fatal("expected dialog cleared on /cancel")
+	}
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "Edit Task #501") {
+		t.Fatalf("expected return to Edit Task menu on /cancel, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+}
+
+func TestTasksProvider_MarkDoneAndDeleteFlow(t *testing.T) {
+	ctx := context.Background()
+
+	var (
+		mu             sync.Mutex
+		status501      = sdp.StatusInProgress
+		desc501        = "<p>&nbsp;</p>" // Empty HTML should be treated as missing description
+		status502      = sdp.StatusOpen
+		desc502        = "Already documented steps"
+		lastUpdateBody string
+		deleteCalled   bool
+	)
+
+	// 1. Setup mock SupportCenter Plus server
+	sdpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("authtoken") != "alice-valid-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/requests/606/tasks":
+			_, _ = w.Write([]byte(`{
+				"response_status":[{"status_code":2000,"status":"success"}],
+				"list_info":{"has_more_rows":false,"page":1,"row_count":8},
+				"tasks":[]
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/requests/606/tasks/501":
+			mu.Lock()
+			st, desc := status501, desc501
+			mu.Unlock()
+			respBytes, _ := json.Marshal(map[string]any{
+				"response_status": map[string]any{"status_code": 2000, "status": "success"},
+				"task": map[string]any{
+					"id":          "501",
+					"title":       "Check power cable",
+					"description": desc,
+					"status":      map[string]any{"id": "1", "name": st},
+					"owner":       map[string]any{"id": "42", "name": "Alice Tech"},
+				},
+			})
+			_, _ = w.Write(respBytes)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v3/requests/606/tasks/501":
+			_ = r.ParseForm()
+			raw := r.FormValue("input_data")
+			mu.Lock()
+			lastUpdateBody = raw
+			var parsed struct {
+				Task struct {
+					Status *struct {
+						Name string `json:"name"`
+					} `json:"status"`
+					Description *string `json:"description"`
+				} `json:"task"`
+			}
+			_ = json.Unmarshal([]byte(raw), &parsed)
+			if parsed.Task.Status != nil && parsed.Task.Status.Name != "" {
+				status501 = parsed.Task.Status.Name
+			}
+			if parsed.Task.Description != nil {
+				desc501 = *parsed.Task.Description
+			}
+			st, desc := status501, desc501
+			mu.Unlock()
+			respBytes, _ := json.Marshal(map[string]any{
+				"response_status": map[string]any{"status_code": 2000, "status": "success"},
+				"task": map[string]any{
+					"id":          "501",
+					"title":       "Check power cable",
+					"description": desc,
+					"status":      map[string]any{"id": "3", "name": st},
+					"owner":       map[string]any{"id": "42", "name": "Alice Tech"},
+				},
+			})
+			_, _ = w.Write(respBytes)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/requests/606/tasks/502":
+			mu.Lock()
+			st, desc := status502, desc502
+			mu.Unlock()
+			respBytes, _ := json.Marshal(map[string]any{
+				"response_status": map[string]any{"status_code": 2000, "status": "success"},
+				"task": map[string]any{
+					"id":          "502",
+					"title":       "Replace toner",
+					"description": desc,
+					"status":      map[string]any{"id": "1", "name": st},
+					"owner":       map[string]any{"id": "42", "name": "Alice Tech"},
+				},
+			})
+			_, _ = w.Write(respBytes)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v3/requests/606/tasks/502":
+			_ = r.ParseForm()
+			raw := r.FormValue("input_data")
+			mu.Lock()
+			lastUpdateBody = raw
+			status502 = sdp.StatusCompleted
+			st, desc := status502, desc502
+			mu.Unlock()
+			respBytes, _ := json.Marshal(map[string]any{
+				"response_status": map[string]any{"status_code": 2000, "status": "success"},
+				"task": map[string]any{
+					"id":          "502",
+					"title":       "Replace toner",
+					"description": desc,
+					"status":      map[string]any{"id": "3", "name": st},
+					"owner":       map[string]any{"id": "42", "name": "Alice Tech"},
+				},
+			})
+			_, _ = w.Write(respBytes)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v3/requests/606/tasks/501":
+			mu.Lock()
+			deleteCalled = true
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"response_status":{"status_code":2000,"status":"success"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer sdpSrv.Close()
+
+	// 2. Setup mock Telegram Bot API server
+	var (
+		tgMu            sync.Mutex
+		lastEditTxt     string
+		lastCallbackAns string
+		deletedCount    int
+	)
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		bodyStr := string(bodyBytes)
+
+		tgMu.Lock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			lastEditTxt = bodyStr
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			lastCallbackAns = bodyStr
+		case strings.HasSuffix(r.URL.Path, "/deleteMessage"):
+			deletedCount++
+		}
+		tgMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":999,"is_bot":true,"first_name":"SDPBot"}}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/deleteMessage") || strings.HasSuffix(r.URL.Path, "/answerCallbackQuery") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":10,"date":1700000000,"chat":{"id":777,"type":"private"},"text":"ok"}}`))
+	}))
+	defer tgSrv.Close()
+
+	// 3. Initialize store, sdp service, router
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer db.Close()
+
+	cipher, _ := crypto.NewCipher([]byte("0123456789abcdef0123456789abcdef"))
+	st := store.NewTechnicianStore(db, cipher)
+	if err := st.Upsert(ctx, store.TechnicianRecord{
+		TelegramUserID:    777,
+		SDPTechnicianID:   "42",
+		SDPTechnicianName: "Alice Tech",
+	}, "alice-valid-token"); err != nil {
+		t.Fatalf("Upsert technician failed: %v", err)
+	}
+
+	sdpSvc, err := sdp.NewService(sdpSrv.URL, "svc-token", "udf_tg_id", false)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tasksProvider := NewTasksProvider(sdpSvc, store.NewSupportRepStore(db), 8, logger)
+	router := NewRouter(st, sdpSvc, 8, logger, tasksProvider)
+
+	b, err := tgbot.New("123:TESTTOKEN",
+		tgbot.WithServerURL(tgSrv.URL),
+		tgbot.WithNotAsyncHandlers(),
+		tgbot.WithDefaultHandler(router.DefaultHandler),
+	)
+	if err != nil {
+		t.Fatalf("tgbot.New failed: %v", err)
+	}
+	router.Register(b)
+
+	var mim models.MaybeInaccessibleMessage
+	_ = json.Unmarshal([]byte(`{"message_id":10,"date":1700000000,"chat":{"id":777,"type":"private"}}`), &mim)
+
+	sendCB := func(id int64, data string) {
+		b.ProcessUpdate(ctx, &models.Update{
+			ID: id,
+			CallbackQuery: &models.CallbackQuery{
+				ID:      "cb-md",
+				From:    models.User{ID: 777},
+				Message: mim,
+				Data:    data,
+			},
+		})
+	}
+	sendText := func(id int64, msgID int, txt string, isCmd bool) {
+		msg := &models.Message{
+			ID:   msgID,
+			From: &models.User{ID: 777},
+			Chat: models.Chat{ID: 777, Type: models.ChatTypePrivate},
+			Text: txt,
+		}
+		if isCmd {
+			msg.Entities = []models.MessageEntity{
+				{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: len(txt)},
+			}
+		}
+		b.ProcessUpdate(ctx, &models.Update{ID: id, Message: msg})
+	}
+
+	// Step 1: In-progress task #501 detail renders "✅ Mark as Done" (dn:501:1) next to "✏️ Edit"
+	sendCB(1, "a:tsk:606:my:1:v:501:1")
+	tgMu.Lock()
+	for _, want := range []string{
+		"Mark as Done",
+		"a:tsk:606:my:1:dn:501:1",
+		"a:tsk:606:my:1:ed:501:1",
+	} {
+		if !strings.Contains(lastEditTxt, want) {
+			t.Fatalf("expected %q on in-progress task detail, got: %s", want, lastEditTxt)
+		}
+	}
+	tgMu.Unlock()
+
+	// Step 2: Clicking "✅ Mark as Done" on #501 (empty HTML description) prompts for description instead of PUT
+	sendCB(2, "a:tsk:606:my:1:dn:501:1")
+	if _, ok := router.dialogs.Get(777); !ok {
+		t.Fatal("expected active done_desc dialog for task without description")
+	}
+	mu.Lock()
+	if lastUpdateBody != "" {
+		t.Fatalf("expected no PUT yet before description provided, got: %s", lastUpdateBody)
+	}
+	mu.Unlock()
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "Complete Task #501") || !strings.Contains(lastEditTxt, "a:tsk:606:my:1:dnc:501:1") {
+		t.Fatalf("expected description prompt with Cancel button, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 2b: Cancel via inline button (dnc:501:1) returns to Task Detail
+	sendCB(3, "a:tsk:606:my:1:dnc:501:1")
+	if _, ok := router.dialogs.Get(777); ok {
+		t.Fatal("expected dialog cleared on dnc cancel")
+	}
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "Task #501") || !strings.Contains(lastEditTxt, "Mark as Done") {
+		t.Fatalf("expected return to Task #501 detail on cancel, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 2c: Cancel via /cancel returns to Task Detail
+	sendCB(4, "a:tsk:606:my:1:dn:501:1")
+	sendText(5, 401, "/cancel", true)
+	if _, ok := router.dialogs.Get(777); ok {
+		t.Fatal("expected dialog cleared on /cancel")
+	}
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "Task #501") {
+		t.Fatalf("expected return to Task #501 detail on /cancel, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 2d: Providing description atomically sets description + Выполнена, deletes user msg, hides Mark as Done
+	sendCB(6, "a:tsk:606:my:1:dn:501:1")
+	sendText(7, 402, "Power cable re-seated and tested.", false)
+	if _, ok := router.dialogs.Get(777); ok {
+		t.Fatal("expected dialog cleared after completing task")
+	}
+	mu.Lock()
+	if !strings.Contains(lastUpdateBody, `"name":"Выполнена"`) || !strings.Contains(lastUpdateBody, `"description":"Power cable re-seated and tested."`) {
+		t.Fatalf("expected atomic PUT with description and Выполнена, got: %s", lastUpdateBody)
+	}
+	mu.Unlock()
+	tgMu.Lock()
+	if deletedCount < 2 {
+		t.Fatalf("expected user messages deleted, deletedCount=%d", deletedCount)
+	}
+	if !strings.Contains(lastEditTxt, "Task marked as done!") || strings.Contains(lastEditTxt, "Mark as Done") {
+		t.Fatalf("expected completed Task #501 detail with Mark as Done hidden, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 3: Task #502 WITH existing description completes in 1 click without dialog
+	sendCB(8, "a:tsk:606:my:1:dn:502:1")
+	if _, ok := router.dialogs.Get(777); ok {
+		t.Fatal("expected no dialog when task already has a description")
+	}
+	tgMu.Lock()
+	if !strings.Contains(lastCallbackAns, "Marked as done.") {
+		t.Fatalf("expected Marked as done toast, got: %s", lastCallbackAns)
+	}
+	if strings.Contains(lastEditTxt, "Mark as Done") || !strings.Contains(lastEditTxt, "Task #502") {
+		t.Fatalf("expected completed Task #502 detail with Mark as Done hidden, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 4: Edit menu renders "🗑 Delete" button
+	sendCB(9, "a:tsk:606:my:1:ed:501:1")
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "Delete") || !strings.Contains(lastEditTxt, "a:tsk:606:my:1:dl:501:1") {
+		t.Fatalf("expected Delete button in edit menu, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+
+	// Step 5: Clicking "🗑 Delete" shows confirmation prompt with Yes, Delete and Cancel
+	sendCB(10, "a:tsk:606:my:1:dl:501:1")
+	tgMu.Lock()
+	for _, want := range []string{
+		"Delete Task #501?",
+		"Yes, Delete",
+		"a:tsk:606:my:1:dlc:501:1",
+		"a:tsk:606:my:1:ed:501:1",
+	} {
+		if !strings.Contains(lastEditTxt, want) {
+			t.Fatalf("expected %q in delete confirmation, got: %s", want, lastEditTxt)
+		}
+	}
+	tgMu.Unlock()
+
+	// Step 6: Clicking "🗑 Yes, Delete" deletes task via SDP, shows toast, and returns to Tasks List
+	sendCB(11, "a:tsk:606:my:1:dlc:501:1")
+	mu.Lock()
+	if !deleteCalled {
+		t.Fatal("expected DELETE /api/v3/requests/606/tasks/501 to be called")
+	}
+	mu.Unlock()
+	tgMu.Lock()
+	if !strings.Contains(lastCallbackAns, "Task deleted.") {
+		t.Fatalf("expected Task deleted toast, got: %s", lastCallbackAns)
+	}
+	if !strings.Contains(lastEditTxt, "Tasks for Ticket #606") {
+		t.Fatalf("expected return to Tasks List after delete, got: %s", lastEditTxt)
 	}
 	tgMu.Unlock()
 }

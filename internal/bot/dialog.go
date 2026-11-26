@@ -15,6 +15,7 @@ type PendingDialog struct {
 	ActionID      string
 	Step          string
 	TicketID      string
+	TaskID        string
 	Filter        sdp.FilterKind
 	Page          int
 	TaskPage      int
