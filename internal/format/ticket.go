@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	maxButtonLabelRunes = 48
+	maxButtonLabelRunes = 78
 	maxDetailDescRunes  = 2600
 	telegramMaxRunes    = 4096
 )
@@ -29,9 +29,6 @@ func FormatButtonLabel(req sdp.DefaultRequest) string {
 
 	emoji := statusEmoji(req.Status)
 	prefix := fmt.Sprintf("#%s %s ", req.ID, emoji)
-	if req.IsOverdue {
-		prefix = fmt.Sprintf("🔥 #%s %s ", req.ID, emoji)
-	}
 
 	full := prefix + subject
 	runeLen := utf8.RuneCountInString(full)

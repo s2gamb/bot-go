@@ -27,7 +27,7 @@ func TestFormatTaskButtonLabel(t *testing.T) {
 	longTask := sdp.DefaultTask{
 		StandardTask: sdp.StandardTask{
 			ID:     "102",
-			Title:  "Very long task title that definitely exceeds the forty-eight rune Telegram button limit",
+			Title:  "Very long task title that definitely exceeds the seventy-eight rune Telegram button limit",
 			Status: &sdp.StatusRef{Ref: sdp.Ref{Name: "Выполнена"}},
 		},
 	}
