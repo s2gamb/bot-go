@@ -65,8 +65,8 @@ func TestFormatButtonLabel_And_TicketDetail(t *testing.T) {
 	if utf8.RuneCountInString(btn) > maxButtonLabelRunes {
 		t.Fatalf("button label exceeded max runes (%d): %q", utf8.RuneCountInString(btn), btn)
 	}
-	if !strings.HasPrefix(btn, "🔥 #606 🟢 ") {
-		t.Fatalf("expected overdue + status prefix on button label, got: %q", btn)
+	if !strings.HasPrefix(btn, "#606 🟢 ") {
+		t.Fatalf("expected ticket ID + status prefix on button label, got: %q", btn)
 	}
 
 	detail := FormatTicketDetail(req, "https://sdp.local/WorkOrder.do?woMode=viewWO&woID=606")
@@ -100,7 +100,7 @@ func TestFormatButtonLabel_Padding(t *testing.T) {
 		t.Fatalf("expected trailing spaces and dot for short label, got %q", short)
 	}
 
-	// Exact length: "#42 ⚪ " is 6 runes, so 42 runes of subject = 48 runes total (no dot/padding)
+	// Exact length: "#42 ⚪ " is 6 runes, so 72 runes of subject = 78 runes total (no dot/padding)
 	exactSubj := strings.Repeat("a", maxButtonLabelRunes-utf8.RuneCountInString("#42 ⚪ "))
 	exact := FormatButtonLabel(sdp.DefaultRequest{
 		StandardRequest: sdp.StandardRequest{
@@ -113,6 +113,21 @@ func TestFormatButtonLabel_Padding(t *testing.T) {
 	}
 	if exact != "#42 ⚪ "+exactSubj {
 		t.Fatalf("expected unpadded exact label, got %q", exact)
+	}
+
+	// Over length: truncated to maxButtonLabelRunes with trailing ellipsis
+	longSubj := strings.Repeat("b", maxButtonLabelRunes)
+	truncated := FormatButtonLabel(sdp.DefaultRequest{
+		StandardRequest: sdp.StandardRequest{
+			ID:      "42",
+			Subject: longSubj,
+		},
+	})
+	if utf8.RuneCountInString(truncated) != maxButtonLabelRunes {
+		t.Fatalf("expected truncated length %d, got %d (%q)", maxButtonLabelRunes, utf8.RuneCountInString(truncated), truncated)
+	}
+	if !strings.HasSuffix(truncated, "…") {
+		t.Fatalf("expected trailing ellipsis for truncated label, got %q", truncated)
 	}
 }
 
