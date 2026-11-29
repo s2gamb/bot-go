@@ -178,8 +178,8 @@ func TestFetchStatusesAndInferStatusEmoji(t *testing.T) {
 	if got := InferStatusEmoji(statuses[0].InternalName, statuses[0].Color, statuses[0].InProgress, statuses[0].StopTimer); got != "🔴" {
 		t.Fatalf("expected 🔴 for Open, got %q", got)
 	}
-	if got := InferStatusEmoji(statuses[1].InternalName, statuses[1].Color, statuses[1].InProgress, statuses[1].StopTimer); got != "" {
-		t.Fatalf("expected empty emoji for Resolved, got %q", got)
+	if got := InferStatusEmoji(statuses[1].InternalName, statuses[1].Color, statuses[1].InProgress, statuses[1].StopTimer); got != "⚪" {
+		t.Fatalf("expected ⚪ for Resolved, got %q", got)
 	}
 	if got := InferStatusEmoji("In Progress", "", true, false); got != "🔥" {
 		t.Fatalf("expected 🔥 for In Progress, got %q", got)
@@ -187,8 +187,8 @@ func TestFetchStatusesAndInferStatusEmoji(t *testing.T) {
 	if got := InferStatusEmoji("Assigned", "", true, false); got != "🟠" {
 		t.Fatalf("expected 🟠 for Assigned, got %q", got)
 	}
-	if got := InferStatusEmoji("Onhold", "", true, true); got != "⚪" {
-		t.Fatalf("expected ⚪ for Onhold, got %q", got)
+	if got := InferStatusEmoji("Onhold", "", true, true); got != "" {
+		t.Fatalf("expected empty emoji for Onhold, got %q", got)
 	}
 	if got := InferStatusEmoji(statuses[2].InternalName, statuses[2].Color, statuses[2].InProgress, statuses[2].StopTimer); got != "⏳" {
 		t.Fatalf("expected ⏳ for custom stop_timer status, got %q", got)

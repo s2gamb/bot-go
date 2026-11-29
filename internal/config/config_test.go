@@ -114,11 +114,17 @@ func TestZeroConfigWithSyncedStatuses_And_Overrides(t *testing.T) {
 	if got := reg.TicketEmoji("В работе"); got != "🔥" {
 		t.Fatalf("expected 🔥 for В работе, got %q", got)
 	}
-	if got := reg.TicketEmoji("Выполнена"); got != "" {
-		t.Fatalf("expected empty emoji for Выполнена, got %q", got)
+	if got := reg.TicketEmoji("Запланирована"); got != "" {
+		t.Fatalf("expected empty emoji for Запланирована (Onhold), got %q", got)
 	}
-	if got := reg.TaskEmoji("Выполнена"); got != "" {
-		t.Fatalf("expected empty task emoji for Выполнена, got %q", got)
+	if got := reg.TaskEmoji("Запланирована"); got != "" {
+		t.Fatalf("expected empty task emoji for Запланирована (Onhold), got %q", got)
+	}
+	if got := reg.TicketEmoji("Выполнена"); got != "⚪" {
+		t.Fatalf("expected ⚪ for Выполнена (Resolved), got %q", got)
+	}
+	if got := reg.TaskEmoji("Выполнена"); got != "⚪" {
+		t.Fatalf("expected ⚪ task emoji for Выполнена (Resolved), got %q", got)
 	}
 	if got := reg.TicketEmoji("Запрос разработчикам"); got != "⏳" {
 		t.Fatalf("expected ⏳ for stop_timer custom status, got %q", got)
@@ -130,8 +136,11 @@ func TestZeroConfigWithSyncedStatuses_And_Overrides(t *testing.T) {
 	if opt6, ok := reg.ResolveTaskCode("6"); !ok || opt6.Name != "В работе" {
 		t.Fatalf("expected synced status ID '6' to work as task status code, got %+v (ok=%v)", opt6, ok)
 	}
-	if opt4, ok := reg.ResolveTaskCode("4"); !ok || opt4.Name != "Выполнена" || opt4.Emoji != "" || !opt4.NoEmoji {
-		t.Fatalf("expected synced status ID '4' (Выполнена) to have NoEmoji=true and empty emoji, got %+v (ok=%v)", opt4, ok)
+	if opt3, ok := reg.ResolveTaskCode("3"); !ok || opt3.Name != "Запланирована" || opt3.Emoji != "" || !opt3.NoEmoji {
+		t.Fatalf("expected synced status ID '3' (Запланирована) to have NoEmoji=true and empty emoji, got %+v (ok=%v)", opt3, ok)
+	}
+	if opt4, ok := reg.ResolveTaskCode("4"); !ok || opt4.Name != "Выполнена" || opt4.Emoji != "⚪" || opt4.NoEmoji {
+		t.Fatalf("expected synced status ID '4' (Выполнена) to have emoji ⚪ and NoEmoji=false, got %+v (ok=%v)", opt4, ok)
 	}
 
 	// 2. Partial override in config.json customizes emoji by ID (including explicit "" to disable emoji) without wiping terminal flag

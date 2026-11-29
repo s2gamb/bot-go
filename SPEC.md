@@ -148,7 +148,7 @@ From `request_statuses` (`/api/v3/statuses`), `InstanceConfig.BuildStatusRegistr
 - **Code**: `sdp_status_id` (e.g., `"1"`, `"2"`, `"301"`, `"901"`).
 - **Terminal / Open-Filter Exclusion**: `!in_progress` (automatically excludes `Resolved`, `Closed`, and `Cancelled` from open ticket lists).
 - **Emoji Inference**:
-  1. `internal_name`: `Open` → `🔴`, `Assigned` → `🟠`, `In Progress` → `🔥`, `Onhold` → `⚪`, `Resolved` → *(no emoji)*, `Closed` → `⚫`, `Cancelled` → `❌`.
+  1. `internal_name`: `Open` → `🔴`, `Assigned` → `🟠`, `In Progress` → `🔥`, `Onhold` → *(no emoji)*, `Resolved` → `⚪`, `Closed` → `⚫`, `Cancelled` → `❌`.
   2. Fallback: `!in_progress` → `⚫`, `stop_timer == true` → `⏳`, hex `color` hue bucket, or `⚪`.
 - **Task Defaults**: When `task_statuses` is omitted, `initial` resolves to `internal_name == "Open"`, `completed` resolves to `internal_name == "Resolved"`, and `options` defaults to `[Open, In Progress, Onhold, Resolved, Closed, Cancelled]`.
 
