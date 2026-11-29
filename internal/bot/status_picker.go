@@ -5,14 +5,13 @@ import (
 	"strings"
 
 	"github.com/go-telegram/bot/models"
-	"github.com/s2gamb/bot-go/internal/format"
 	"github.com/s2gamb/bot-go/internal/sdp"
 )
 
 // StatusPickerConfig configures a reusable, stateless status selector keyboard
 // suitable for granular field editing (Tasks, Tickets, Request Creation dialogs).
 type StatusPickerConfig struct {
-	Options        []sdp.TaskStatusOption
+	Options        []sdp.StatusOption
 	CurrentStatus  string
 	SelectCallback func(code string) string
 	BackCallback   string
@@ -25,7 +24,14 @@ func BuildStatusPickerKeyboard(cfg StatusPickerConfig) *models.InlineKeyboardMar
 
 	var rows [][]models.InlineKeyboardButton
 	for _, opt := range cfg.Options {
-		label := fmt.Sprintf("%s %s", format.StatusEmoji(opt.Name), opt.Name)
+		emoji := strings.TrimSpace(opt.Emoji)
+		if emoji == "" && !opt.NoEmoji {
+			emoji = sdp.DefaultStatusEmoji
+		}
+		label := opt.Name
+		if emoji != "" {
+			label = fmt.Sprintf("%s %s", emoji, opt.Name)
+		}
 		if current != "" && strings.EqualFold(current, opt.Name) {
 			label = "✓ " + label
 		}

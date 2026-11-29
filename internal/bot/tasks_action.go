@@ -11,6 +11,7 @@ import (
 
 	tgbot "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/s2gamb/bot-go/internal/config"
 	"github.com/s2gamb/bot-go/internal/format"
 	"github.com/s2gamb/bot-go/internal/sdp"
 	"github.com/s2gamb/bot-go/internal/store"
@@ -18,7 +19,7 @@ import (
 )
 
 const (
-	tasksActionID      = "tsk"
+	tasksActionID      = ActionRouteTasks
 	stepTaskAddTitle   = "add_title"
 	stepTaskEditDesc   = "edit_desc"
 	stepTaskDoneDesc   = "done_desc"
@@ -28,12 +29,13 @@ const (
 )
 
 // TasksProvider implements DetailActionProvider and TextInputProvider for viewing,
-// creating, and reassigning tasks on a ticket.
+// creating, completing, editing, and deleting tasks on a ticket.
 type TasksProvider struct {
 	sdp      *sdp.Service
 	repStore *store.SupportRepStore
 	perPage  int
 	logger   *slog.Logger
+	ui       *config.UIConfig
 }
 
 // NewTasksProvider creates a new TasksProvider.
@@ -49,7 +51,24 @@ func NewTasksProvider(sdpSvc *sdp.Service, repStore *store.SupportRepStore, perP
 		repStore: repStore,
 		perPage:  perPage,
 		logger:   logger,
+		ui:       config.DefaultUIConfig(),
 	}
+}
+
+// SetUIConfig attaches declarative feature, flow, and layout configuration to TasksProvider.
+func (p *TasksProvider) SetUIConfig(ui *config.UIConfig) {
+	if ui == nil {
+		p.ui = config.DefaultUIConfig()
+		return
+	}
+	p.ui = ui
+}
+
+func (p *TasksProvider) uiConfig() *config.UIConfig {
+	if p == nil || p.ui == nil {
+		return config.DefaultUIConfig()
+	}
+	return p.ui
 }
 
 // ID returns the short callback identifier for this provider.
@@ -57,25 +76,77 @@ func (p *TasksProvider) ID() string {
 	return tasksActionID
 }
 
-// Button always returns the Tasks button on the ticket detail screen without making extra API calls.
-func (p *TasksProvider) Button(req *sdpapi.DefaultRequest, filter sdp.FilterKind, page int) *models.InlineKeyboardButton {
-	if req == nil || req.ID == "" {
+func (p *TasksProvider) formatter() *format.Formatter {
+	return format.NewFormatter(p.sdp.Statuses(), nil)
+}
+
+func (p *TasksProvider) hasAnyEditFeature() bool {
+	ui := p.uiConfig()
+	f := ui.Features
+	for _, row := range ui.ScreenGrid(config.ScreenTaskEdit) {
+		for _, actionID := range row {
+			switch actionID {
+			case config.ActionOwner:
+				if f.TasksEditOwner {
+					return true
+				}
+			case config.ActionStatus:
+				if f.TasksEditStatus {
+					return true
+				}
+			case config.ActionDescription:
+				if f.TasksEditDescription {
+					return true
+				}
+			case config.ActionDelete:
+				if f.TasksDelete {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (p *TasksProvider) actionUsesEditSubmenu(actionID string) bool {
+	ui := p.uiConfig()
+	return ui.HasScreenAction(config.ScreenTaskDetail, config.ActionEdit) &&
+		p.hasAnyEditFeature() &&
+		ui.HasScreenAction(config.ScreenTaskEdit, actionID) &&
+		!ui.HasScreenAction(config.ScreenTaskDetail, actionID)
+}
+
+// TicketButtons exposes the "tasks" button for the Ticket Detail action grid without extra API calls.
+func (p *TasksProvider) TicketButtons(bc TicketButtonContext) map[string]models.InlineKeyboardButton {
+	if bc.Req == nil || bc.Req.ID == "" || !p.uiConfig().Features.TasksEnabled {
 		return nil
 	}
-	return &models.InlineKeyboardButton{
-		Text:         "✅ Tasks",
-		CallbackData: EncodeActionCallback(p.ID(), req.ID, filter, page),
+	return map[string]models.InlineKeyboardButton{
+		config.ActionTasks: {
+			Text:         "Tasks",
+			CallbackData: EncodeActionCallback(p.ID(), bc.Req.ID, bc.Filter, bc.Page),
+		},
 	}
 }
 
-// Handle dispatches task list pagination, task detail viewing, Add Task prompt, and cancel.
+// Handle dispatches task list pagination, task detail viewing, Add Task prompt, edits, and cancel.
 func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
+	ui := p.uiConfig()
+	if !ui.Features.TasksEnabled {
+		p.answerDisabled(ctx, ac)
+		return
+	}
+
 	switch {
 	case ac.Sub == "":
 		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
 		p.renderTaskList(ctx, ac, 1)
 
 	case ac.Sub == "add":
+		if !ui.Features.TasksCreate {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		p.startAddTask(ctx, ac)
 
 	case ac.Sub == "cancel":
@@ -83,13 +154,27 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.renderTaskList(ctx, ac, 1)
 
 	case strings.HasPrefix(ac.Sub, "p:"):
-		taskPage, err := strconv.Atoi(strings.TrimPrefix(ac.Sub, "p:"))
+		parts := strings.Split(strings.TrimPrefix(ac.Sub, "p:"), ":")
+		if len(parts) != 1 && len(parts) != 2 {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		taskPage, err := strconv.Atoi(parts[0])
 		if err != nil || taskPage < 1 {
 			p.answerInvalid(ctx, ac)
 			return
 		}
+		var returnPage int
+		if len(parts) == 2 {
+			rp, err := strconv.Atoi(parts[1])
+			if err != nil || rp < 2 {
+				p.answerInvalid(ctx, ac)
+				return
+			}
+			returnPage = rp
+		}
 		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
-		p.renderTaskList(ctx, ac, taskPage)
+		p.renderTaskListWithReturn(ctx, ac, taskPage, returnPage)
 
 	case strings.HasPrefix(ac.Sub, "v:"):
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "v:"), ":")
@@ -106,6 +191,10 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.renderTaskDetail(ctx, ac, parts[0], taskPage)
 
 	case strings.HasPrefix(ac.Sub, "ed:"):
+		if !p.hasAnyEditFeature() {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "ed:"), ":")
 		if len(parts) != 2 || parts[0] == "" {
 			p.answerInvalid(ctx, ac)
@@ -120,6 +209,10 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.renderEditMenu(ctx, ac, parts[0], taskPage)
 
 	case strings.HasPrefix(ac.Sub, "st:"):
+		if !ui.Features.TasksEditStatus {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "st:"), ":")
 		if len(parts) != 2 || parts[0] == "" {
 			p.answerInvalid(ctx, ac)
@@ -134,6 +227,10 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.renderStatusPicker(ctx, ac, parts[0], taskPage)
 
 	case strings.HasPrefix(ac.Sub, "ss:"):
+		if !ui.Features.TasksEditStatus {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "ss:"), ":")
 		if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
 			p.answerInvalid(ctx, ac)
@@ -148,6 +245,10 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.applyStatusChange(ctx, ac, parts[0], taskPage, parts[2])
 
 	case strings.HasPrefix(ac.Sub, "ds:"):
+		if !ui.Features.TasksEditDescription {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "ds:"), ":")
 		if len(parts) != 2 || parts[0] == "" {
 			p.answerInvalid(ctx, ac)
@@ -172,9 +273,17 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 			return
 		}
 		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
-		p.renderEditMenu(ctx, ac, parts[0], taskPage)
+		if p.actionUsesEditSubmenu(config.ActionDescription) {
+			p.renderEditMenu(ctx, ac, parts[0], taskPage)
+		} else {
+			p.renderTaskDetail(ctx, ac, parts[0], taskPage)
+		}
 
 	case strings.HasPrefix(ac.Sub, "dl:"):
+		if !ui.Features.TasksDelete {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "dl:"), ":")
 		if len(parts) != 2 || parts[0] == "" {
 			p.answerInvalid(ctx, ac)
@@ -186,9 +295,17 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 			return
 		}
 		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
+		if !ui.Flows.TaskDeleteConfirm {
+			p.applyDeleteTask(ctx, ac, parts[0], taskPage)
+			return
+		}
 		p.renderDeleteConfirm(ctx, ac, parts[0], taskPage)
 
 	case strings.HasPrefix(ac.Sub, "dlc:"):
+		if !ui.Features.TasksDelete {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "dlc:"), ":")
 		if len(parts) != 2 || parts[0] == "" {
 			p.answerInvalid(ctx, ac)
@@ -203,6 +320,10 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.applyDeleteTask(ctx, ac, parts[0], taskPage)
 
 	case strings.HasPrefix(ac.Sub, "dn:"):
+		if !ui.Features.TasksMarkDone {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "dn:"), ":")
 		if len(parts) != 2 || parts[0] == "" {
 			p.answerInvalid(ctx, ac)
@@ -230,8 +351,12 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.renderTaskDetail(ctx, ac, parts[0], taskPage)
 
 	case strings.HasPrefix(ac.Sub, "ot:"):
+		if !ui.Features.TasksEditOwner {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "ot:"), ":")
-		if len(parts) != 3 || parts[0] == "" {
+		if (len(parts) != 3 && len(parts) != 4) || parts[0] == "" {
 			p.answerInvalid(ctx, ac)
 			return
 		}
@@ -241,10 +366,23 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 			p.answerInvalid(ctx, ac)
 			return
 		}
+		var returnPage int
+		if len(parts) == 4 {
+			rp, err := strconv.Atoi(parts[3])
+			if err != nil || rp < 2 {
+				p.answerInvalid(ctx, ac)
+				return
+			}
+			returnPage = rp
+		}
 		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
-		p.renderOwnerPicker(ctx, ac, parts[0], taskPage, repPage)
+		p.renderOwnerPicker(ctx, ac, parts[0], taskPage, repPage, returnPage)
 
 	case strings.HasPrefix(ac.Sub, "os:"):
+		if !ui.Features.TasksEditOwner {
+			p.answerDisabled(ctx, ac)
+			return
+		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "os:"), ":")
 		if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
 			p.answerInvalid(ctx, ac)
@@ -279,29 +417,42 @@ func (p *TasksProvider) startAddTask(ctx context.Context, ac *ActionContext) {
 		EditMessageID: ac.MessageID,
 	})
 
-	p.editOrSend(
+	EditOrSendMessage(
 		ctx,
 		ac.Bot,
 		ac.ChatID,
 		ac.MessageID,
-		formatAddTaskPrompt(ac.TicketID, ""),
+		formatAddTaskPrompt(ac.TicketID, p.sdp.Statuses().TaskInitialStatus(), ""),
 		p.cancelKeyboard(ac.TicketID, ac.Filter, ac.Page),
 	)
 }
 
-// HandleText processes follow-up text messages for active task dialogs (Add Task, Edit Description).
+// HandleText processes follow-up text messages for active task dialogs (Add Task, Edit Description, Mark Done).
 func (p *TasksProvider) HandleText(ctx context.Context, tc *TextContext) {
-	if tc.Dialog == nil {
+	if tc.Dialog == nil || !p.uiConfig().Features.TasksEnabled {
 		tc.Dialogs.Clear(tc.Tech.TelegramUserID)
 		return
 	}
 
+	ui := p.uiConfig()
 	switch tc.Dialog.Step {
 	case stepTaskAddTitle:
+		if !ui.Features.TasksCreate {
+			tc.Dialogs.Clear(tc.Tech.TelegramUserID)
+			return
+		}
 		p.handleAddTaskTitleText(ctx, tc)
 	case stepTaskEditDesc:
+		if !ui.Features.TasksEditDescription {
+			tc.Dialogs.Clear(tc.Tech.TelegramUserID)
+			return
+		}
 		p.handleEditDescriptionText(ctx, tc)
 	case stepTaskDoneDesc:
+		if !ui.Features.TasksMarkDone {
+			tc.Dialogs.Clear(tc.Tech.TelegramUserID)
+			return
+		}
 		p.handleMarkDoneDescriptionText(ctx, tc)
 	default:
 		tc.Dialogs.Clear(tc.Tech.TelegramUserID)
@@ -317,13 +468,14 @@ func (p *TasksProvider) handleAddTaskTitleText(ctx context.Context, tc *TextCont
 
 	title := strings.TrimSpace(tc.Message.Text)
 	if title == "" || utf8.RuneCountInString(title) > maxTaskTitleRunes {
-		p.editOrSend(
+		EditOrSendMessage(
 			ctx,
 			tc.Bot,
 			tc.Dialog.ChatID,
 			tc.Dialog.EditMessageID,
 			formatAddTaskPrompt(
 				tc.Dialog.TicketID,
+				p.sdp.Statuses().TaskInitialStatus(),
 				fmt.Sprintf("⚠️ Task title must be between 1 and %d characters. Please try again.", maxTaskTitleRunes),
 			),
 			p.cancelKeyboard(tc.Dialog.TicketID, tc.Dialog.Filter, tc.Dialog.Page),
@@ -351,10 +503,26 @@ func (p *TasksProvider) handleAddTaskTitleText(ctx context.Context, tc *TextCont
 		taskPage = 1
 	}
 
-	text := "✅ <i>Task created!</i>\n\n" + format.FormatTaskDetail(tc.Dialog.TicketID, created)
+	if p.uiConfig().Flows.TaskAfterCreate == config.AfterCreateTaskList {
+		p.renderTaskListFor(
+			ctx,
+			tc.Bot,
+			tc.Dialog.ChatID,
+			tc.Dialog.EditMessageID,
+			tc.Token,
+			tc.Dialog.TicketID,
+			tc.Dialog.Filter,
+			tc.Dialog.Page,
+			1,
+			tc.HandleSDPErr,
+		)
+		return
+	}
+
+	text := "✅ <i>Task created!</i>\n\n" + p.formatter().TaskDetail(tc.Dialog.TicketID, created)
 	kb := p.taskDetailKeyboard(tc.Dialog.TicketID, created.ID, created, tc.Dialog.Filter, tc.Dialog.Page, taskPage)
 
-	p.editOrSend(ctx, tc.Bot, tc.Dialog.ChatID, tc.Dialog.EditMessageID, text, kb)
+	EditOrSendMessage(ctx, tc.Bot, tc.Dialog.ChatID, tc.Dialog.EditMessageID, text, kb)
 }
 
 func (p *TasksProvider) handleEditDescriptionText(ctx context.Context, tc *TextContext) {
@@ -371,7 +539,7 @@ func (p *TasksProvider) handleEditDescriptionText(ctx context.Context, tc *TextC
 
 	desc := strings.TrimSpace(tc.Message.Text)
 	if desc == "" || utf8.RuneCountInString(desc) > maxTaskDescRunes {
-		p.editOrSend(
+		EditOrSendMessage(
 			ctx,
 			tc.Bot,
 			tc.Dialog.ChatID,
@@ -400,10 +568,10 @@ func (p *TasksProvider) handleEditDescriptionText(ctx context.Context, tc *TextC
 
 	tc.Dialogs.Clear(tc.Tech.TelegramUserID)
 
-	text := "✅ <i>Description updated!</i>\n\n" + format.FormatTaskDetail(tc.Dialog.TicketID, updated)
+	text := "✅ <i>Description updated!</i>\n\n" + p.formatter().TaskDetail(tc.Dialog.TicketID, updated)
 	kb := p.taskDetailKeyboard(tc.Dialog.TicketID, tc.Dialog.TaskID, updated, tc.Dialog.Filter, tc.Dialog.Page, taskPage)
 
-	p.editOrSend(ctx, tc.Bot, tc.Dialog.ChatID, tc.Dialog.EditMessageID, text, kb)
+	EditOrSendMessage(ctx, tc.Bot, tc.Dialog.ChatID, tc.Dialog.EditMessageID, text, kb)
 }
 
 func (p *TasksProvider) handleMarkDoneDescriptionText(ctx context.Context, tc *TextContext) {
@@ -420,13 +588,14 @@ func (p *TasksProvider) handleMarkDoneDescriptionText(ctx context.Context, tc *T
 
 	desc := strings.TrimSpace(tc.Message.Text)
 	if desc == "" || utf8.RuneCountInString(desc) > maxTaskDescRunes {
-		p.editOrSend(
+		EditOrSendMessage(
 			ctx,
 			tc.Bot,
 			tc.Dialog.ChatID,
 			tc.Dialog.EditMessageID,
 			formatMarkDoneDescriptionPrompt(
 				tc.Dialog.TaskID,
+				p.sdp.Statuses().TaskCompletedStatus(),
 				fmt.Sprintf("⚠️ Description must be between 1 and %d characters. Please try again.", maxTaskDescRunes),
 			),
 			p.cancelMarkDoneKeyboard(tc.Dialog.TicketID, tc.Dialog.TaskID, tc.Dialog.Filter, tc.Dialog.Page, taskPage),
@@ -449,10 +618,10 @@ func (p *TasksProvider) handleMarkDoneDescriptionText(ctx context.Context, tc *T
 
 	tc.Dialogs.Clear(tc.Tech.TelegramUserID)
 
-	text := "✅ <i>Task marked as done!</i>\n\n" + format.FormatTaskDetail(tc.Dialog.TicketID, updated)
+	text := "✅ <i>Task marked as done!</i>\n\n" + p.formatter().TaskDetail(tc.Dialog.TicketID, updated)
 	kb := p.taskDetailKeyboard(tc.Dialog.TicketID, tc.Dialog.TaskID, updated, tc.Dialog.Filter, tc.Dialog.Page, taskPage)
 
-	p.editOrSend(ctx, tc.Bot, tc.Dialog.ChatID, tc.Dialog.EditMessageID, text, kb)
+	EditOrSendMessage(ctx, tc.Bot, tc.Dialog.ChatID, tc.Dialog.EditMessageID, text, kb)
 }
 
 // HandleCancel aborts the active dialog when /cancel is sent and returns to the appropriate screen.
@@ -481,19 +650,35 @@ func (p *TasksProvider) HandleCancel(ctx context.Context, tc *TextContext) {
 		return
 	}
 	if tc.Dialog.Step == stepTaskEditDesc && tc.Dialog.TaskID != "" {
-		p.renderEditMenuFor(
-			ctx,
-			tc.Bot,
-			tc.Dialog.ChatID,
-			tc.Dialog.EditMessageID,
-			tc.Token,
-			tc.Dialog.TicketID,
-			tc.Dialog.TaskID,
-			tc.Dialog.Filter,
-			tc.Dialog.Page,
-			taskPage,
-			tc.HandleSDPErr,
-		)
+		if p.actionUsesEditSubmenu(config.ActionDescription) {
+			p.renderEditMenuFor(
+				ctx,
+				tc.Bot,
+				tc.Dialog.ChatID,
+				tc.Dialog.EditMessageID,
+				tc.Token,
+				tc.Dialog.TicketID,
+				tc.Dialog.TaskID,
+				tc.Dialog.Filter,
+				tc.Dialog.Page,
+				taskPage,
+				tc.HandleSDPErr,
+			)
+		} else {
+			p.renderTaskDetailFor(
+				ctx,
+				tc.Bot,
+				tc.Dialog.ChatID,
+				tc.Dialog.EditMessageID,
+				tc.Token,
+				tc.Dialog.TicketID,
+				tc.Dialog.TaskID,
+				tc.Dialog.Filter,
+				tc.Dialog.Page,
+				taskPage,
+				tc.HandleSDPErr,
+			)
+		}
 		return
 	}
 	p.renderTaskListFor(
@@ -511,11 +696,15 @@ func (p *TasksProvider) HandleCancel(ctx context.Context, tc *TextContext) {
 }
 
 func (p *TasksProvider) renderTaskList(ctx context.Context, ac *ActionContext, taskPage int) {
+	p.renderTaskListWithReturn(ctx, ac, taskPage, 0)
+}
+
+func (p *TasksProvider) renderTaskListWithReturn(ctx context.Context, ac *ActionContext, taskPage, returnPage int) {
 	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 		CallbackQueryID: ac.Callback.ID,
 	})
 
-	p.renderTaskListFor(
+	p.renderTaskListForWithReturn(
 		ctx,
 		ac.Bot,
 		ac.ChatID,
@@ -525,6 +714,7 @@ func (p *TasksProvider) renderTaskList(ctx context.Context, ac *ActionContext, t
 		ac.Filter,
 		ac.Page,
 		taskPage,
+		returnPage,
 		ac.HandleSDPErr,
 	)
 }
@@ -541,21 +731,39 @@ func (p *TasksProvider) renderTaskListFor(
 	taskPage int,
 	handleSDPErr func(ctx context.Context, err error),
 ) {
+	p.renderTaskListForWithReturn(ctx, b, chatID, editMessageID, token, ticketID, filter, page, taskPage, 0, handleSDPErr)
+}
+
+func (p *TasksProvider) renderTaskListForWithReturn(
+	ctx context.Context,
+	b *tgbot.Bot,
+	chatID int64,
+	editMessageID int,
+	token string,
+	ticketID string,
+	filter sdp.FilterKind,
+	page int,
+	taskPage int,
+	returnPage int,
+	handleSDPErr func(ctx context.Context, err error),
+) {
 	resp, err := p.sdp.ListTasks(ctx, token, ticketID, taskPage, p.perPage)
 	if err != nil {
 		handleSDPErr(ctx, err)
 		return
 	}
 
+	ui := p.uiConfig()
 	text := format.FormatTaskListHeader(ticketID, taskPage, len(resp.Tasks))
 
 	var rows [][]models.InlineKeyboardButton
 
-	// Task item buttons (1 per row)
+	// Zone 1: Task item buttons (1 per row)
+	f := p.formatter()
 	for _, task := range resp.Tasks {
 		rows = append(rows, []models.InlineKeyboardButton{
 			{
-				Text: format.FormatTaskButtonLabel(task),
+				Text: f.TaskButtonLabel(task),
 				CallbackData: EncodeActionSubCallback(
 					p.ID(),
 					ticketID,
@@ -567,55 +775,44 @@ func (p *TasksProvider) renderTaskListFor(
 		})
 	}
 
-	// Pagination row (shown only when multiple pages exist)
-	if taskPage > 1 || resp.ListInfo.HasMoreRows {
-		var navRow []models.InlineKeyboardButton
-		if taskPage > 1 {
-			navRow = append(navRow, models.InlineKeyboardButton{
-				Text: "« Prev",
-				CallbackData: EncodeActionSubCallback(
-					p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", taskPage-1),
-				),
-			})
-		}
-		navRow = append(navRow, models.InlineKeyboardButton{
-			Text:         fmt.Sprintf("Page %d", taskPage),
-			CallbackData: CallbackNoop,
-		})
-		if resp.ListInfo.HasMoreRows {
-			navRow = append(navRow, models.InlineKeyboardButton{
-				Text: "Next »",
-				CallbackData: EncodeActionSubCallback(
-					p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", taskPage+1),
-				),
-			})
-		}
+	// Zone 2: Paginator row (shown only when multiple pages exist)
+	if navRow := BuildPaginatorRowWithReturn(taskPage, returnPage, resp.ListInfo.HasMoreRows, false, func(next int) string {
+		return EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", next))
+	}, func(fromPage int) string {
+		return EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("p:1:%d", fromPage))
+	}); len(navRow) > 0 {
 		rows = append(rows, navRow)
 	}
 
-	// Action row for adding tasks (shown even when list is empty)
-	rows = append(rows, []models.InlineKeyboardButton{
-		{
-			Text:         "➕ Add Task",
-			CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, "add"),
+	// Zone 3: Configurable Task List action grid (default: [["add"]])
+	listCatalog := map[string]ButtonResolver{
+		config.ActionAdd: func() *models.InlineKeyboardButton {
+			if !ui.Features.TasksCreate {
+				return nil
+			}
+			return &models.InlineKeyboardButton{
+				Text:         "+ Add Task",
+				CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, "add"),
+			}
 		},
-	})
+	}
+	rows = append(rows, BuildActionGrid(ui, config.ScreenTaskList, ui.ScreenGrid(config.ScreenTaskList), listCatalog)...)
 
-	// Bottom navigation row
+	// Zone 4: Standardized bottom navigation footer
 	rows = append(rows, []models.InlineKeyboardButton{
 		{
-			Text: "🔄 Refresh",
+			Text: ui.Label(config.ScreenTaskList, config.LabelKeyRefresh, "Refresh •"),
 			CallbackData: EncodeActionSubCallback(
 				p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", taskPage),
 			),
 		},
 		{
-			Text:         "« Back to Ticket",
+			Text:         ui.Label(config.ScreenTaskList, config.LabelKeyBack, "« Back to Ticket"),
 			CallbackData: EncodeDetailCallback(ticketID, filter, page),
 		},
 	})
 
-	p.editOrSend(ctx, b, chatID, editMessageID, text, &models.InlineKeyboardMarkup{InlineKeyboard: rows})
+	EditOrSendMessage(ctx, b, chatID, editMessageID, text, &models.InlineKeyboardMarkup{InlineKeyboard: rows})
 }
 
 func (p *TasksProvider) renderTaskDetail(ctx context.Context, ac *ActionContext, taskID string, taskPage int) {
@@ -657,13 +854,19 @@ func (p *TasksProvider) renderTaskDetailFor(
 		return
 	}
 
-	text := format.FormatTaskDetail(ticketID, task)
+	text := p.formatter().TaskDetail(ticketID, task)
 	kb := p.taskDetailKeyboard(ticketID, taskID, task, filter, page, taskPage)
 
-	p.editOrSend(ctx, b, chatID, editMessageID, text, kb)
+	EditOrSendMessage(ctx, b, chatID, editMessageID, text, kb)
 }
 
 func (p *TasksProvider) handleMarkDone(ctx context.Context, ac *ActionContext, taskID string, taskPage int) {
+	completedStatus := p.sdp.Statuses().TaskCompletedStatus()
+	if completedStatus == "" {
+		p.answerInvalid(ctx, ac)
+		return
+	}
+
 	task, err := p.sdp.GetTask(ctx, ac.Token, ac.TicketID, taskID)
 	if err != nil {
 		_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
@@ -673,9 +876,9 @@ func (p *TasksProvider) handleMarkDone(ctx context.Context, ac *ActionContext, t
 		return
 	}
 
-	if hasTaskDescription(task) {
+	if !p.uiConfig().Flows.TaskMarkDoneRequireDescription || hasTaskDescription(task) {
 		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
-		updated, err := p.sdp.UpdateTaskStatus(ctx, ac.Token, ac.TicketID, taskID, sdp.StatusCompleted)
+		updated, err := p.sdp.UpdateTaskStatus(ctx, ac.Token, ac.TicketID, taskID, completedStatus)
 		if err != nil {
 			_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 				CallbackQueryID: ac.Callback.ID,
@@ -689,9 +892,9 @@ func (p *TasksProvider) handleMarkDone(ctx context.Context, ac *ActionContext, t
 			Text:            "✅ Marked as done.",
 		})
 
-		text := format.FormatTaskDetail(ac.TicketID, updated)
+		text := p.formatter().TaskDetail(ac.TicketID, updated)
 		kb := p.taskDetailKeyboard(ac.TicketID, taskID, updated, ac.Filter, ac.Page, taskPage)
-		p.editOrSend(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
+		EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
 		return
 	}
 
@@ -711,12 +914,12 @@ func (p *TasksProvider) handleMarkDone(ctx context.Context, ac *ActionContext, t
 		EditMessageID: ac.MessageID,
 	})
 
-	p.editOrSend(
+	EditOrSendMessage(
 		ctx,
 		ac.Bot,
 		ac.ChatID,
 		ac.MessageID,
-		formatMarkDoneDescriptionPrompt(taskID, ""),
+		formatMarkDoneDescriptionPrompt(taskID, completedStatus, ""),
 		p.cancelMarkDoneKeyboard(ac.TicketID, taskID, ac.Filter, ac.Page, taskPage),
 	)
 }
@@ -728,7 +931,21 @@ func hasTaskDescription(task *sdpapi.DefaultTask) bool {
 	return strings.TrimSpace(format.SanitizeHTMLForTelegram(*task.Description)) != ""
 }
 
-func (p *TasksProvider) renderOwnerPicker(ctx context.Context, ac *ActionContext, taskID string, taskPage, repPage int) {
+func (p *TasksProvider) subDialogReturnTarget(actionID, ticketID, taskID string, filter sdp.FilterKind, page, taskPage int) (string, string) {
+	ui := p.uiConfig()
+	if p.actionUsesEditSubmenu(actionID) {
+		return EncodeActionSubCallback(
+				p.ID(), ticketID, filter, page, fmt.Sprintf("ed:%s:%d", taskID, taskPage),
+			),
+			ui.Label(config.ScreenTaskEdit, config.LabelKeyBack, "« Back to Edit")
+	}
+	return EncodeActionSubCallback(
+			p.ID(), ticketID, filter, page, fmt.Sprintf("v:%s:%d", taskID, taskPage),
+		),
+		ui.Label(config.ScreenTaskDetail, config.LabelKeyBack, "« Back to Task")
+}
+
+func (p *TasksProvider) renderOwnerPicker(ctx context.Context, ac *ActionContext, taskID string, taskPage, repPage, returnPage int) {
 	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 		CallbackQueryID: ac.Callback.ID,
 	})
@@ -747,7 +964,7 @@ func (p *TasksProvider) renderOwnerPicker(ctx context.Context, ac *ActionContext
 	reps, hasMore, err := p.repStore.ListPage(ctx, repPage, p.perPage)
 	if err != nil {
 		p.logger.Error("failed to load support reps from sqlite", "err", err)
-		p.editOrSend(
+		EditOrSendMessage(
 			ctx,
 			ac.Bot,
 			ac.ChatID,
@@ -766,10 +983,13 @@ func (p *TasksProvider) renderOwnerPicker(ctx context.Context, ac *ActionContext
 		b.WriteString("<i>Select a support rep below:</i>")
 	}
 
+	backCB, backLabel := p.subDialogReturnTarget(config.ActionOwner, ac.TicketID, taskID, ac.Filter, ac.Page, taskPage)
+
 	kb := BuildTechPickerKeyboard(TechPickerConfig{
 		Reps:           reps,
 		CurrentOwnerID: currentOwnerID,
 		Page:           repPage,
+		ReturnPage:     returnPage,
 		HasMore:        hasMore,
 		AllowUnassign:  true,
 		SelectCallback: func(techID string) string {
@@ -788,14 +1008,17 @@ func (p *TasksProvider) renderOwnerPicker(ctx context.Context, ac *ActionContext
 				fmt.Sprintf("ot:%s:%d:%d", taskID, taskPage, nextPage),
 			)
 		},
-		BackCallback: EncodeActionSubCallback(
-			p.ID(), ac.TicketID, ac.Filter, ac.Page,
-			fmt.Sprintf("ed:%s:%d", taskID, taskPage),
-		),
-		BackLabel: "« Back to Edit",
+		JumpFirstCallback: func(fromPage int) string {
+			return EncodeActionSubCallback(
+				p.ID(), ac.TicketID, ac.Filter, ac.Page,
+				fmt.Sprintf("ot:%s:%d:1:%d", taskID, taskPage, fromPage),
+			)
+		},
+		BackCallback: backCB,
+		BackLabel:    backLabel,
 	})
 
-	p.editOrSend(ctx, ac.Bot, ac.ChatID, ac.MessageID, b.String(), kb)
+	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, b.String(), kb)
 }
 
 func (p *TasksProvider) renderEditMenu(ctx context.Context, ac *ActionContext, taskID string, taskPage int) {
@@ -855,52 +1078,28 @@ func (p *TasksProvider) renderEditMenuFor(
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "✏️ <b>Edit Task #%s</b> (Ticket #%s)\n", stdhtml.EscapeString(taskID), stdhtml.EscapeString(ticketID))
 	fmt.Fprintf(&sb, "<b>%s</b>\n\n", stdhtml.EscapeString(title))
-	fmt.Fprintf(&sb, "<b>Status:</b> %s %s\n", format.StatusEmoji(statusName), stdhtml.EscapeString(statusName))
+	if emoji := p.formatter().TaskStatusEmoji(statusName); emoji != "" {
+		fmt.Fprintf(&sb, "<b>Status:</b> %s %s\n", emoji, stdhtml.EscapeString(statusName))
+	} else {
+		fmt.Fprintf(&sb, "<b>Status:</b> %s\n", stdhtml.EscapeString(statusName))
+	}
 	fmt.Fprintf(&sb, "<b>Owner:</b> %s\n\n", stdhtml.EscapeString(ownerName))
 	sb.WriteString("<i>Choose a field to edit:</i>")
 
-	kb := &models.InlineKeyboardMarkup{
-		InlineKeyboard: [][]models.InlineKeyboardButton{
-			{
-				{
-					Text: "👤 Technician",
-					CallbackData: EncodeActionSubCallback(
-						p.ID(), ticketID, filter, page, fmt.Sprintf("ot:%s:%d:1", taskID, taskPage),
-					),
-				},
-				{
-					Text: "🔄 Status",
-					CallbackData: EncodeActionSubCallback(
-						p.ID(), ticketID, filter, page, fmt.Sprintf("st:%s:%d", taskID, taskPage),
-					),
-				},
-			},
-			{
-				{
-					Text: "📝 Description",
-					CallbackData: EncodeActionSubCallback(
-						p.ID(), ticketID, filter, page, fmt.Sprintf("ds:%s:%d", taskID, taskPage),
-					),
-				},
-				{
-					Text: "🗑 Delete",
-					CallbackData: EncodeActionSubCallback(
-						p.ID(), ticketID, filter, page, fmt.Sprintf("dl:%s:%d", taskID, taskPage),
-					),
-				},
-			},
-			{
-				{
-					Text: "« Back to Task",
-					CallbackData: EncodeActionSubCallback(
-						p.ID(), ticketID, filter, page, fmt.Sprintf("v:%s:%d", taskID, taskPage),
-					),
-				},
-			},
-		},
-	}
+	ui := p.uiConfig()
+	catalog := p.taskActionCatalog(ticketID, taskID, task, filter, page, taskPage)
+	rows := BuildActionGrid(ui, config.ScreenTaskEdit, ui.ScreenGrid(config.ScreenTaskEdit), catalog)
 
-	p.editOrSend(ctx, b, chatID, editMessageID, sb.String(), kb)
+	rows = append(rows, []models.InlineKeyboardButton{
+		{
+			Text: ui.Label(config.ScreenTaskEdit, config.LabelKeyBack, "« Back to Task"),
+			CallbackData: EncodeActionSubCallback(
+				p.ID(), ticketID, filter, page, fmt.Sprintf("v:%s:%d", taskID, taskPage),
+			),
+		},
+	})
+
+	EditOrSendMessage(ctx, b, chatID, editMessageID, sb.String(), &models.InlineKeyboardMarkup{InlineKeyboard: rows})
 }
 
 func (p *TasksProvider) renderStatusPicker(ctx context.Context, ac *ActionContext, taskID string, taskPage int) {
@@ -920,9 +1119,10 @@ func (p *TasksProvider) renderStatusPicker(ctx context.Context, ac *ActionContex
 	}
 
 	text := fmt.Sprintf("🔄 <b>Change Status for Task #%s</b>\n<i>Select a new status below:</i>", stdhtml.EscapeString(taskID))
+	backCB, backLabel := p.subDialogReturnTarget(config.ActionStatus, ac.TicketID, taskID, ac.Filter, ac.Page, taskPage)
 
 	kb := BuildStatusPickerKeyboard(StatusPickerConfig{
-		Options:       sdp.TaskStatuses(),
+		Options:       p.sdp.Statuses().TaskOptions(),
 		CurrentStatus: currentStatus,
 		SelectCallback: func(code string) string {
 			return EncodeActionSubCallback(
@@ -930,24 +1130,21 @@ func (p *TasksProvider) renderStatusPicker(ctx context.Context, ac *ActionContex
 				fmt.Sprintf("ss:%s:%d:%s", taskID, taskPage, code),
 			)
 		},
-		BackCallback: EncodeActionSubCallback(
-			p.ID(), ac.TicketID, ac.Filter, ac.Page,
-			fmt.Sprintf("ed:%s:%d", taskID, taskPage),
-		),
-		BackLabel: "« Back to Edit",
+		BackCallback: backCB,
+		BackLabel:    backLabel,
 	})
 
-	p.editOrSend(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
+	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
 }
 
 func (p *TasksProvider) applyStatusChange(ctx context.Context, ac *ActionContext, taskID string, taskPage int, statusCode string) {
-	statusName, ok := sdp.ParseTaskStatusCode(statusCode)
+	opt, ok := p.sdp.Statuses().ResolveTaskCode(statusCode)
 	if !ok {
 		p.answerInvalid(ctx, ac)
 		return
 	}
 
-	updated, err := p.sdp.UpdateTaskStatus(ctx, ac.Token, ac.TicketID, taskID, statusName)
+	updated, err := p.sdp.UpdateTaskStatus(ctx, ac.Token, ac.TicketID, taskID, opt.Name)
 	if err != nil {
 		_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 			CallbackQueryID: ac.Callback.ID,
@@ -961,10 +1158,10 @@ func (p *TasksProvider) applyStatusChange(ctx context.Context, ac *ActionContext
 		Text:            "✅ Status updated.",
 	})
 
-	text := format.FormatTaskDetail(ac.TicketID, updated)
+	text := p.formatter().TaskDetail(ac.TicketID, updated)
 	kb := p.taskDetailKeyboard(ac.TicketID, taskID, updated, ac.Filter, ac.Page, taskPage)
 
-	p.editOrSend(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
+	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
 }
 
 func (p *TasksProvider) startEditDescription(ctx context.Context, ac *ActionContext, taskID string, taskPage int) {
@@ -984,7 +1181,7 @@ func (p *TasksProvider) startEditDescription(ctx context.Context, ac *ActionCont
 		EditMessageID: ac.MessageID,
 	})
 
-	p.editOrSend(
+	EditOrSendMessage(
 		ctx,
 		ac.Bot,
 		ac.ChatID,
@@ -1016,16 +1213,19 @@ func (p *TasksProvider) applyOwnerChange(ctx context.Context, ac *ActionContext,
 		Text:            toast,
 	})
 
-	text := format.FormatTaskDetail(ac.TicketID, updated)
+	text := p.formatter().TaskDetail(ac.TicketID, updated)
 	kb := p.taskDetailKeyboard(ac.TicketID, taskID, updated, ac.Filter, ac.Page, taskPage)
 
-	p.editOrSend(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
+	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
 }
 
 func (p *TasksProvider) renderDeleteConfirm(ctx context.Context, ac *ActionContext, taskID string, taskPage int) {
 	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 		CallbackQueryID: ac.Callback.ID,
 	})
+
+	ui := p.uiConfig()
+	backCB, _ := p.subDialogReturnTarget(config.ActionDelete, ac.TicketID, taskID, ac.Filter, ac.Page, taskPage)
 
 	text := fmt.Sprintf("⚠️ <b>Delete Task #%s?</b>\n\n<i>This action cannot be undone.</i>", stdhtml.EscapeString(taskID))
 	kb := &models.InlineKeyboardMarkup{
@@ -1038,16 +1238,14 @@ func (p *TasksProvider) renderDeleteConfirm(ctx context.Context, ac *ActionConte
 					),
 				},
 				{
-					Text: "« Cancel",
-					CallbackData: EncodeActionSubCallback(
-						p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("ed:%s:%d", taskID, taskPage),
-					),
+					Text:         ui.Label("", config.LabelKeyCancel, "« Cancel"),
+					CallbackData: backCB,
 				},
 			},
 		},
 	}
 
-	p.editOrSend(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
+	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
 }
 
 func (p *TasksProvider) applyDeleteTask(ctx context.Context, ac *ActionContext, taskID string, taskPage int) {
@@ -1078,48 +1276,117 @@ func (p *TasksProvider) applyDeleteTask(ctx context.Context, ac *ActionContext, 
 	)
 }
 
-func (p *TasksProvider) taskDetailKeyboard(ticketID, taskID string, task *sdpapi.DefaultTask, filter sdp.FilterKind, page, taskPage int) *models.InlineKeyboardMarkup {
-	showMarkDone := task == nil || (!task.IsCancelled && (task.Status == nil || !sdp.IsTaskTerminalStatus(task.Status.Name)))
+func (p *TasksProvider) taskActionCatalog(
+	ticketID, taskID string,
+	task *sdpapi.DefaultTask,
+	filter sdp.FilterKind,
+	page, taskPage int,
+) map[string]ButtonResolver {
+	ui := p.uiConfig()
+	statuses := p.sdp.Statuses()
+	hasCompleted := statuses.TaskCompletedStatus() != ""
+	showMarkDone := ui.Features.TasksMarkDone &&
+		hasCompleted &&
+		(task == nil || (!task.IsCancelled && (task.Status == nil || !statuses.IsTaskTerminal(task.Status.Name))))
 
-	var primaryRow []models.InlineKeyboardButton
-	if showMarkDone {
-		primaryRow = append(primaryRow, models.InlineKeyboardButton{
-			Text: "✅ Mark as Done",
-			CallbackData: EncodeActionSubCallback(
-				p.ID(), ticketID, filter, page, fmt.Sprintf("dn:%s:%d", taskID, taskPage),
-			),
-		})
+	return map[string]ButtonResolver{
+		config.ActionMarkDone: func() *models.InlineKeyboardButton {
+			if !showMarkDone {
+				return nil
+			}
+			return &models.InlineKeyboardButton{
+				Text: "✅ Mark as Done",
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("dn:%s:%d", taskID, taskPage),
+				),
+			}
+		},
+		config.ActionEdit: func() *models.InlineKeyboardButton {
+			if !p.hasAnyEditFeature() {
+				return nil
+			}
+			return &models.InlineKeyboardButton{
+				Text: "✏️ Edit",
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("ed:%s:%d", taskID, taskPage),
+				),
+			}
+		},
+		config.ActionOwner: func() *models.InlineKeyboardButton {
+			if !ui.Features.TasksEditOwner {
+				return nil
+			}
+			return &models.InlineKeyboardButton{
+				Text: "👤 Technician",
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("ot:%s:%d:1", taskID, taskPage),
+				),
+			}
+		},
+		config.ActionStatus: func() *models.InlineKeyboardButton {
+			if !ui.Features.TasksEditStatus {
+				return nil
+			}
+			return &models.InlineKeyboardButton{
+				Text: "🔄 Status",
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("st:%s:%d", taskID, taskPage),
+				),
+			}
+		},
+		config.ActionDescription: func() *models.InlineKeyboardButton {
+			if !ui.Features.TasksEditDescription {
+				return nil
+			}
+			return &models.InlineKeyboardButton{
+				Text: "📝 Description",
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("ds:%s:%d", taskID, taskPage),
+				),
+			}
+		},
+		config.ActionDelete: func() *models.InlineKeyboardButton {
+			if !ui.Features.TasksDelete {
+				return nil
+			}
+			return &models.InlineKeyboardButton{
+				Text: "🗑 Delete",
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("dl:%s:%d", taskID, taskPage),
+				),
+			}
+		},
 	}
-	primaryRow = append(primaryRow, models.InlineKeyboardButton{
-		Text: "✏️ Edit",
-		CallbackData: EncodeActionSubCallback(
-			p.ID(), ticketID, filter, page, fmt.Sprintf("ed:%s:%d", taskID, taskPage),
-		),
-	})
+}
 
-	rows := [][]models.InlineKeyboardButton{
-		primaryRow,
-		{
+func (p *TasksProvider) taskDetailKeyboard(ticketID, taskID string, task *sdpapi.DefaultTask, filter sdp.FilterKind, page, taskPage int) *models.InlineKeyboardMarkup {
+	ui := p.uiConfig()
+	catalog := p.taskActionCatalog(ticketID, taskID, task, filter, page, taskPage)
+
+	rows := BuildActionGrid(ui, config.ScreenTaskDetail, ui.ScreenGrid(config.ScreenTaskDetail), catalog)
+
+	rows = append(rows,
+		[]models.InlineKeyboardButton{
 			{
-				Text: "🔄 Refresh",
+				Text: ui.Label(config.ScreenTaskDetail, config.LabelKeyRefresh, "Refresh •"),
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("v:%s:%d", taskID, taskPage),
 				),
 			},
 			{
-				Text: "« Back to Tasks",
+				Text: ui.Label(config.ScreenTaskDetail, config.LabelKeyBack, "« Back to Tasks"),
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", taskPage),
 				),
 			},
 		},
-		{
+		[]models.InlineKeyboardButton{
 			{
 				Text:         "« Back to Ticket",
 				CallbackData: EncodeDetailCallback(ticketID, filter, page),
 			},
 		},
-	}
+	)
 	return &models.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
@@ -1128,7 +1395,7 @@ func (p *TasksProvider) cancelEditDescKeyboard(ticketID, taskID string, filter s
 		InlineKeyboard: [][]models.InlineKeyboardButton{
 			{
 				{
-					Text: "❌ Cancel",
+					Text: p.uiConfig().Label("", config.LabelKeyCancel, "Cancel"),
 					CallbackData: EncodeActionSubCallback(
 						p.ID(), ticketID, filter, page, fmt.Sprintf("dsc:%s:%d", taskID, taskPage),
 					),
@@ -1143,7 +1410,7 @@ func (p *TasksProvider) cancelMarkDoneKeyboard(ticketID, taskID string, filter s
 		InlineKeyboard: [][]models.InlineKeyboardButton{
 			{
 				{
-					Text: "❌ Cancel",
+					Text: p.uiConfig().Label("", config.LabelKeyCancel, "Cancel"),
 					CallbackData: EncodeActionSubCallback(
 						p.ID(), ticketID, filter, page, fmt.Sprintf("dnc:%s:%d", taskID, taskPage),
 					),
@@ -1158,46 +1425,12 @@ func (p *TasksProvider) cancelKeyboard(ticketID string, filter sdp.FilterKind, p
 		InlineKeyboard: [][]models.InlineKeyboardButton{
 			{
 				{
-					Text:         "❌ Cancel",
+					Text:         p.uiConfig().Label("", config.LabelKeyCancel, "Cancel"),
 					CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, "cancel"),
 				},
 			},
 		},
 	}
-}
-
-func (p *TasksProvider) editOrSend(
-	ctx context.Context,
-	b *tgbot.Bot,
-	chatID int64,
-	editMessageID int,
-	text string,
-	kb *models.InlineKeyboardMarkup,
-) {
-	if editMessageID > 0 {
-		if _, err := b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
-			ChatID:    chatID,
-			MessageID: editMessageID,
-			ParseMode: models.ParseModeHTML,
-			Text:      text,
-			LinkPreviewOptions: &models.LinkPreviewOptions{
-				IsDisabled: tgbot.True(),
-			},
-			ReplyMarkup: kb,
-		}); err == nil {
-			return
-		}
-	}
-
-	_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{
-		ChatID:    chatID,
-		ParseMode: models.ParseModeHTML,
-		Text:      text,
-		LinkPreviewOptions: &models.LinkPreviewOptions{
-			IsDisabled: tgbot.True(),
-		},
-		ReplyMarkup: kb,
-	})
 }
 
 func (p *TasksProvider) answerInvalid(ctx context.Context, ac *ActionContext) {
@@ -1207,14 +1440,26 @@ func (p *TasksProvider) answerInvalid(ctx context.Context, ac *ActionContext) {
 	})
 }
 
-func formatAddTaskPrompt(ticketID, validationErr string) string {
+func (p *TasksProvider) answerDisabled(ctx context.Context, ac *ActionContext) {
+	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: ac.Callback.ID,
+		Text:            "This action is disabled.",
+		ShowAlert:       true,
+	})
+}
+
+func formatAddTaskPrompt(ticketID, initialStatus, validationErr string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "➕ <b>New Task for Ticket #%s</b>\n\n", stdhtml.EscapeString(ticketID))
 	if validationErr != "" {
 		fmt.Fprintf(&b, "%s\n\n", stdhtml.EscapeString(validationErr))
 	}
 	b.WriteString("Send the task title as a message below.\n")
-	fmt.Fprintf(&b, "<i>The task will be assigned to you with status \"%s\".</i>\n", stdhtml.EscapeString(sdp.StatusOpen))
+	if strings.TrimSpace(initialStatus) != "" {
+		fmt.Fprintf(&b, "<i>The task will be assigned to you with status \"%s\".</i>\n", stdhtml.EscapeString(initialStatus))
+	} else {
+		b.WriteString("<i>The task will be assigned to you.</i>\n")
+	}
 	b.WriteString("<i>Click Cancel or send /cancel to abort.</i>")
 	return b.String()
 }
@@ -1226,17 +1471,21 @@ func formatEditDescriptionPrompt(taskID, validationErr string) string {
 		fmt.Fprintf(&b, "%s\n\n", stdhtml.EscapeString(validationErr))
 	}
 	b.WriteString("Send the new task description as a message below.\n")
-	b.WriteString("<i>This will replace the existing description. Click Cancel or send /cancel to abort.</i>")
+	b.WriteString("<i>Click Cancel or send /cancel to abort.</i>")
 	return b.String()
 }
 
-func formatMarkDoneDescriptionPrompt(taskID, validationErr string) string {
+func formatMarkDoneDescriptionPrompt(taskID, completedStatus, validationErr string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "✅ <b>Complete Task #%s</b>\n\n", stdhtml.EscapeString(taskID))
 	if validationErr != "" {
 		fmt.Fprintf(&b, "%s\n\n", stdhtml.EscapeString(validationErr))
 	}
-	fmt.Fprintf(&b, "This task has no description yet. Please send a description below to mark it as \"%s\".\n", stdhtml.EscapeString(sdp.StatusCompleted))
+	if strings.TrimSpace(completedStatus) != "" {
+		fmt.Fprintf(&b, "This task has no description yet. Please send a description below to mark it as \"%s\".\n", stdhtml.EscapeString(completedStatus))
+	} else {
+		b.WriteString("This task has no description yet. Please send a description below to mark it as completed.\n")
+	}
 	b.WriteString("<i>Click Cancel or send /cancel to abort.</i>")
 	return b.String()
 }

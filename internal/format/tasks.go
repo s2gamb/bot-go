@@ -9,16 +9,25 @@ import (
 	"github.com/s2gamb/sdp-go"
 )
 
-// FormatTaskButtonLabel produces a concise single-line label for a task inline button.
-func FormatTaskButtonLabel(task sdp.DefaultTask) string {
+// TaskButtonLabel produces a concise single-line label for a task inline button using configured task status emojis.
+func (f *Formatter) TaskButtonLabel(task sdp.DefaultTask) string {
 	title := strings.TrimSpace(task.Title)
 	if title == "" {
 		title = "(no title)"
 	}
 	title = strings.Join(strings.Fields(title), " ")
 
-	emoji := statusEmoji(task.Status)
-	full := fmt.Sprintf("#%s %s %s", task.ID, emoji, title)
+	var statusName string
+	if task.Status != nil {
+		statusName = task.Status.Name
+	}
+	emoji := f.TaskStatusEmoji(statusName)
+	var full string
+	if emoji != "" {
+		full = fmt.Sprintf("#%s %s %s", task.ID, emoji, title)
+	} else {
+		full = fmt.Sprintf("#%s %s", task.ID, title)
+	}
 
 	runeLen := utf8.RuneCountInString(full)
 	if runeLen < maxButtonLabelRunes {
@@ -32,20 +41,8 @@ func FormatTaskButtonLabel(task sdp.DefaultTask) string {
 	return string(runes[:maxButtonLabelRunes-1]) + "…"
 }
 
-// FormatTaskListHeader builds the Telegram HTML message text for a ticket's task list screen.
-func FormatTaskListHeader(ticketID string, page int, count int) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "✅ <b>Tasks for Ticket #%s</b> — Page %d\n", stdhtml.EscapeString(ticketID), page)
-	if count == 0 {
-		b.WriteString("\n<i>No tasks found for this ticket.</i>")
-	} else {
-		fmt.Fprintf(&b, "<i>Select a task below to view details (%d shown):</i>", count)
-	}
-	return b.String()
-}
-
-// FormatTaskDetail renders a single task's metadata and sanitized description in Telegram HTML.
-func FormatTaskDetail(ticketID string, task *sdp.DefaultTask) string {
+// TaskDetail renders a single task's metadata and sanitized description in Telegram HTML using configured task status emojis.
+func (f *Formatter) TaskDetail(ticketID string, task *sdp.DefaultTask) string {
 	if task == nil {
 		return "<i>Task data unavailable.</i>"
 	}
@@ -66,7 +63,15 @@ func FormatTaskDetail(ticketID string, task *sdp.DefaultTask) string {
 	if task.IsCancelled {
 		statusStr += " (Cancelled)"
 	}
-	writeField(&meta, "Status", fmt.Sprintf("%s %s", statusEmoji(task.Status), statusStr))
+	var statusName string
+	if task.Status != nil {
+		statusName = task.Status.Name
+	}
+	statusValue := statusStr
+	if emoji := f.TaskStatusEmoji(statusName); emoji != "" {
+		statusValue = fmt.Sprintf("%s %s", emoji, statusStr)
+	}
+	writeField(&meta, "Status", statusValue)
 	writeField(&meta, "Owner", formatUserRef(task.Owner, "Unassigned"))
 	if task.Group != nil && strings.TrimSpace(task.Group.Name) != "" {
 		writeField(&meta, "Group", formatRef(task.Group, ""))
@@ -119,4 +124,26 @@ func FormatTaskDetail(ticketID string, task *sdp.DefaultTask) string {
 	}
 
 	return result
+}
+
+// FormatTaskButtonLabel produces a single-line task button label with default status emoji fallback.
+func FormatTaskButtonLabel(task sdp.DefaultTask) string {
+	return (*Formatter)(nil).TaskButtonLabel(task)
+}
+
+// FormatTaskListHeader builds the Telegram HTML message text for a ticket's task list screen.
+func FormatTaskListHeader(ticketID string, page int, count int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "✅ <b>Tasks for Ticket #%s</b> — Page %d\n", stdhtml.EscapeString(ticketID), page)
+	if count == 0 {
+		b.WriteString("\n<i>No tasks found for this ticket.</i>")
+	} else {
+		fmt.Fprintf(&b, "<i>Select a task below to view details (%d shown):</i>", count)
+	}
+	return b.String()
+}
+
+// FormatTaskDetail renders a single task's metadata and description with default status emoji fallback.
+func FormatTaskDetail(ticketID string, task *sdp.DefaultTask) string {
+	return (*Formatter)(nil).TaskDetail(ticketID, task)
 }

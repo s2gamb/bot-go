@@ -46,8 +46,15 @@ func (f FilterKind) Label() string {
 	}
 }
 
-// BuildListOptions constructs the sdp.ListOptions for a given filter, technician ID, group IDs, and pagination state.
-func BuildListOptions(filter FilterKind, techID string, groupIDs []string, page, perPage int) *sdp.ListOptions {
+// BuildListOptions constructs the sdp.ListOptions for a given filter, technician ID, group IDs,
+// excluded terminal ticket statuses, and pagination state.
+func BuildListOptions(
+	filter FilterKind,
+	techID string,
+	groupIDs []string,
+	excludedStatuses []string,
+	page, perPage int,
+) *sdp.ListOptions {
 	if page < 1 {
 		page = 1
 	}
@@ -67,12 +74,12 @@ func BuildListOptions(filter FilterKind, techID string, groupIDs []string, page,
 	case FilterUnassigned:
 		criteria := []sdp.SearchCriterion{
 			{
-				Field:     "technician.id",
+				Field:     "technician",
 				Condition: "is",
 				Value:     nil,
 			},
 		}
-		criteria = append(criteria, openStatusCriteria(true)...)
+		criteria = append(criteria, openStatusCriteria(true, excludedStatuses)...)
 		opts.SearchCriteria = criteria
 	case FilterMyGroups:
 		var criteria []sdp.SearchCriterion
@@ -87,7 +94,7 @@ func BuildListOptions(filter FilterKind, techID string, groupIDs []string, page,
 			}
 			criteria = append(criteria, c)
 		}
-		criteria = append(criteria, openStatusCriteria(len(criteria) > 0)...)
+		criteria = append(criteria, openStatusCriteria(len(criteria) > 0, excludedStatuses)...)
 		opts.SearchCriteria = criteria
 	case FilterMyOpen:
 		fallthrough
@@ -100,15 +107,17 @@ func BuildListOptions(filter FilterKind, techID string, groupIDs []string, page,
 				Value:     techID,
 			})
 		}
-		criteria = append(criteria, openStatusCriteria(len(criteria) > 0)...)
+		criteria = append(criteria, openStatusCriteria(len(criteria) > 0, excludedStatuses)...)
 		opts.SearchCriteria = criteria
 	}
 
 	return opts
 }
 
-func openStatusCriteria(hasPreceding bool) []sdp.SearchCriterion {
-	excluded := []string{StatusClosed, StatusCompleted, StatusCancelled}
+func openStatusCriteria(hasPreceding bool, excluded []string) []sdp.SearchCriterion {
+	if len(excluded) == 0 {
+		return nil
+	}
 	criteria := make([]sdp.SearchCriterion, 0, len(excluded))
 	for i, st := range excluded {
 		c := sdp.SearchCriterion{

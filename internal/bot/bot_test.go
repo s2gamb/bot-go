@@ -13,10 +13,44 @@ import (
 
 	tgbot "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/s2gamb/bot-go/internal/config"
 	"github.com/s2gamb/bot-go/internal/crypto"
 	"github.com/s2gamb/bot-go/internal/sdp"
 	"github.com/s2gamb/bot-go/internal/store"
 )
+
+const testFixtureConfigJSON = `{
+  "ticket_statuses": [
+    { "name": "Открыта", "emoji": "🟢" },
+    { "name": "Назначена", "emoji": "🔵" },
+    { "name": "В работе", "emoji": "🔧" },
+    { "name": "Приостановлена", "emoji": "🟡" },
+    { "name": "Выполнена", "emoji": "✅", "terminal": true },
+    { "name": "Закрыта", "emoji": "⚫", "terminal": true },
+    { "name": "Отменена", "emoji": "❌", "terminal": true }
+  ],
+  "task_statuses": {
+    "initial": "Открыта",
+    "completed": "Выполнена",
+    "options": [
+      { "code": "op", "name": "Открыта", "emoji": "🟢" },
+      { "code": "ip", "name": "В работе", "emoji": "🔧" },
+      { "code": "oh", "name": "Приостановлена", "emoji": "🟡" },
+      { "code": "cm", "name": "Выполнена", "emoji": "✅", "terminal": true },
+      { "code": "cl", "name": "Закрыта", "emoji": "⚫", "terminal": true },
+      { "code": "cn", "name": "Отменена", "emoji": "❌", "terminal": true }
+    ]
+  }
+}`
+
+func loadTestInstanceConfig(t *testing.T) *config.InstanceConfig {
+	t.Helper()
+	ic, err := config.ParseInstanceConfig([]byte(testFixtureConfigJSON))
+	if err != nil {
+		t.Fatalf("ParseInstanceConfig: %v", err)
+	}
+	return ic
+}
 
 func TestCallbackEncodingDecoding(t *testing.T) {
 	// List callback
@@ -67,6 +101,16 @@ func TestCallbackEncodingDecoding(t *testing.T) {
 	actID2, tID3, f5, page5, sub2, ok := DecodeActionCallback(subData)
 	if !ok || actID2 != "tsk" || tID3 != "606" || f5 != sdp.FilterMyGroups || page5 != 2 || sub2 != "v:987654:3" {
 		t.Fatalf("DecodeActionCallback(sub) failed: act=%q id=%q f=%q page=%d sub=%q ok=%v", actID2, tID3, f5, page5, sub2, ok)
+	}
+
+	// Root list action callback (v2 Create Ticket)
+	listActData := EncodeListActionCallback(ListRouteCreateTicket, sdp.FilterMyGroups, 2, "step1")
+	if listActData != "c:new:grp:2:step1" {
+		t.Fatalf("unexpected listActData: %q", listActData)
+	}
+	laID, f6, page6, laSub, ok := DecodeListActionCallback(listActData)
+	if !ok || laID != ListRouteCreateTicket || f6 != sdp.FilterMyGroups || page6 != 2 || laSub != "step1" {
+		t.Fatalf("DecodeListActionCallback failed: act=%q f=%q page=%d sub=%q ok=%v", laID, f6, page6, laSub, ok)
 	}
 }
 
@@ -158,6 +202,7 @@ func TestRouter_EndToEndFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	sdpSvc.SetStatusRegistry(loadTestInstanceConfig(t).StatusRegistry())
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	router := NewRouter(st, sdpSvc, 8, logger)
@@ -226,6 +271,17 @@ func TestRouter_EndToEndFlow(t *testing.T) {
 	mu.Lock()
 	if !strings.Contains(lastSentTxt, "My Open Tickets") || !strings.Contains(lastSentTxt, "#606") {
 		t.Fatalf("expected ticket list with #606, got: %s", lastSentTxt)
+	}
+	_, markupPart, hasMarkup := strings.Cut(lastSentTxt, `name="reply_markup"`)
+	if !hasMarkup {
+		t.Fatalf("expected reply_markup in ticket list payload, got: %s", lastSentTxt)
+	}
+	idxTicket := strings.Index(markupPart, "#606")
+	idxPage := strings.Index(markupPart, "Page 1")
+	idxFilter := strings.Index(markupPart, "Filter:")
+	idxRefresh := strings.Index(markupPart, "Refresh")
+	if idxTicket < 0 || idxPage <= idxTicket || idxFilter <= idxPage || idxRefresh <= idxFilter {
+		t.Fatalf("expected 4-zone Ticket List order (Ticket -> Paginator -> Filter -> Refresh), got: %s", lastSentTxt)
 	}
 	mu.Unlock()
 
@@ -355,6 +411,7 @@ func TestTasksProvider_EndToEndFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	sdpSvc.SetStatusRegistry(loadTestInstanceConfig(t).StatusRegistry())
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tasksProvider := NewTasksProvider(sdpSvc, store.NewSupportRepStore(db), 8, logger)
@@ -569,6 +626,7 @@ func TestTasksProvider_AddTaskFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	sdpSvc.SetStatusRegistry(loadTestInstanceConfig(t).StatusRegistry())
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tasksProvider := NewTasksProvider(sdpSvc, store.NewSupportRepStore(db), 8, logger)
@@ -654,7 +712,7 @@ func TestTasksProvider_AddTaskFlow(t *testing.T) {
 	if parsed.Task.Title != "Check power cable" ||
 		parsed.Task.Owner["id"] != "42" ||
 		len(parsed.Task.Account) != 0 ||
-		parsed.Task.Status["name"] != sdp.StatusOpen {
+		parsed.Task.Status["name"] != sdpSvc.Statuses().TaskInitialStatus() {
 		t.Fatalf("unexpected CreateTask payload: %+v", parsed.Task)
 	}
 	mu.Unlock()
@@ -857,6 +915,7 @@ func TestTasksProvider_ChangeTechnicianFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	sdpSvc.SetStatusRegistry(loadTestInstanceConfig(t).StatusRegistry())
 
 	fetchedReps, err := sdpSvc.FetchSupportReps(ctx)
 	if err != nil {
@@ -915,7 +974,7 @@ func TestTasksProvider_ChangeTechnicianFlow(t *testing.T) {
 	}
 	tgMu.Unlock()
 
-	// Step 1b: Edit menu lists Technician, Status, Description, and Back to Task
+	// Step 1b: Edit menu lists Technician, Status, Description (1 per row, no Delete), and Back to Task
 	sendCB(10, "a:tsk:606:my:1:ed:501:1")
 	tgMu.Lock()
 	for _, want := range []string{
@@ -931,6 +990,9 @@ func TestTasksProvider_ChangeTechnicianFlow(t *testing.T) {
 		if !strings.Contains(lastEditTxt, want) {
 			t.Fatalf("expected %q in edit menu, got: %s", want, lastEditTxt)
 		}
+	}
+	if strings.Contains(lastEditTxt, "Delete") || strings.Contains(lastEditTxt, "a:tsk:606:my:1:dl:501:1") {
+		t.Fatalf("did not expect Delete button in edit menu, got: %s", lastEditTxt)
 	}
 	tgMu.Unlock()
 
@@ -1002,11 +1064,17 @@ func TestTasksProvider_ChangeTechnicianFlow(t *testing.T) {
 
 func TestTasksProvider_EditStatusAndDescriptionFlow(t *testing.T) {
 	ctx := context.Background()
+	ic := loadTestInstanceConfig(t)
+	reg := ic.StatusRegistry()
+	ipOpt, ok := reg.ResolveTaskCode("ip")
+	if !ok {
+		t.Fatal("expected task status code 'ip' in test fixture")
+	}
 
 	var (
 		mu             sync.Mutex
 		lastUpdateBody string
-		currentStatus  = sdp.StatusInProgress
+		currentStatus  = ipOpt.Name
 		currentDesc    = "Initial description"
 	)
 
@@ -1129,6 +1197,7 @@ func TestTasksProvider_EditStatusAndDescriptionFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	sdpSvc.SetStatusRegistry(loadTestInstanceConfig(t).StatusRegistry())
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tasksProvider := NewTasksProvider(sdpSvc, store.NewSupportRepStore(db), 8, logger)
@@ -1284,12 +1353,18 @@ func TestTasksProvider_EditStatusAndDescriptionFlow(t *testing.T) {
 
 func TestTasksProvider_MarkDoneAndDeleteFlow(t *testing.T) {
 	ctx := context.Background()
+	ic := loadTestInstanceConfig(t)
+	reg := ic.StatusRegistry()
+	ipOpt, ok := reg.ResolveTaskCode("ip")
+	if !ok {
+		t.Fatal("expected task status code 'ip' in test fixture")
+	}
 
 	var (
 		mu             sync.Mutex
-		status501      = sdp.StatusInProgress
+		status501      = ipOpt.Name
 		desc501        = "<p>&nbsp;</p>" // Empty HTML should be treated as missing description
-		status502      = sdp.StatusOpen
+		status502      = reg.TaskInitialStatus()
 		desc502        = "Already documented steps"
 		lastUpdateBody string
 		deleteCalled   bool
@@ -1376,7 +1451,7 @@ func TestTasksProvider_MarkDoneAndDeleteFlow(t *testing.T) {
 			raw := r.FormValue("input_data")
 			mu.Lock()
 			lastUpdateBody = raw
-			status502 = sdp.StatusCompleted
+			status502 = reg.TaskCompletedStatus()
 			st, desc := status502, desc502
 			mu.Unlock()
 			respBytes, _ := json.Marshal(map[string]any{
@@ -1457,6 +1532,7 @@ func TestTasksProvider_MarkDoneAndDeleteFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	sdpSvc.SetStatusRegistry(loadTestInstanceConfig(t).StatusRegistry())
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tasksProvider := NewTasksProvider(sdpSvc, store.NewSupportRepStore(db), 8, logger)
@@ -1501,13 +1577,15 @@ func TestTasksProvider_MarkDoneAndDeleteFlow(t *testing.T) {
 		b.ProcessUpdate(ctx, &models.Update{ID: id, Message: msg})
 	}
 
-	// Step 1: In-progress task #501 detail renders "✅ Mark as Done" (dn:501:1) next to "✏️ Edit"
+	// Step 1: In-progress task #501 detail renders "✅ Mark as Done", "✏️ Edit", and "🗑 Delete" on separate rows
 	sendCB(1, "a:tsk:606:my:1:v:501:1")
 	tgMu.Lock()
 	for _, want := range []string{
 		"Mark as Done",
 		"a:tsk:606:my:1:dn:501:1",
 		"a:tsk:606:my:1:ed:501:1",
+		"Delete",
+		"a:tsk:606:my:1:dl:501:1",
 	} {
 		if !strings.Contains(lastEditTxt, want) {
 			t.Fatalf("expected %q on in-progress task detail, got: %s", want, lastEditTxt)
@@ -1588,22 +1666,22 @@ func TestTasksProvider_MarkDoneAndDeleteFlow(t *testing.T) {
 	}
 	tgMu.Unlock()
 
-	// Step 4: Edit menu renders "🗑 Delete" button
+	// Step 4: Edit menu omits "🗑 Delete" button (Delete lives on Task Detail)
 	sendCB(9, "a:tsk:606:my:1:ed:501:1")
 	tgMu.Lock()
-	if !strings.Contains(lastEditTxt, "Delete") || !strings.Contains(lastEditTxt, "a:tsk:606:my:1:dl:501:1") {
-		t.Fatalf("expected Delete button in edit menu, got: %s", lastEditTxt)
+	if strings.Contains(lastEditTxt, "Delete") || strings.Contains(lastEditTxt, "a:tsk:606:my:1:dl:501:1") {
+		t.Fatalf("did not expect Delete button in edit menu, got: %s", lastEditTxt)
 	}
 	tgMu.Unlock()
 
-	// Step 5: Clicking "🗑 Delete" shows confirmation prompt with Yes, Delete and Cancel
+	// Step 5: Clicking "🗑 Delete" from Task Detail shows confirmation prompt with Yes, Delete and Cancel -> Task Detail
 	sendCB(10, "a:tsk:606:my:1:dl:501:1")
 	tgMu.Lock()
 	for _, want := range []string{
 		"Delete Task #501?",
 		"Yes, Delete",
 		"a:tsk:606:my:1:dlc:501:1",
-		"a:tsk:606:my:1:ed:501:1",
+		"a:tsk:606:my:1:v:501:1",
 	} {
 		if !strings.Contains(lastEditTxt, want) {
 			t.Fatalf("expected %q in delete confirmation, got: %s", want, lastEditTxt)
@@ -1626,4 +1704,839 @@ func TestTasksProvider_MarkDoneAndDeleteFlow(t *testing.T) {
 		t.Fatalf("expected return to Tasks List after delete, got: %s", lastEditTxt)
 	}
 	tgMu.Unlock()
+}
+
+func TestRouter_TemplateSpecificDetailFields(t *testing.T) {
+	ctx := context.Background()
+
+	// Custom English/international instance config proving zero hardcoded statuses or templates
+	customCfg, err := config.ParseInstanceConfig([]byte(`{
+		"ticket_statuses": [
+			{"name": "Triaged", "emoji": "🟣"},
+			{"name": "Archived", "emoji": "⬛", "terminal": true}
+		],
+		"task_statuses": {
+			"initial": "Todo",
+			"completed": "Shipped",
+			"options": [
+				{"code": "td", "name": "Todo", "emoji": "🟣"},
+				{"code": "sh", "name": "Shipped", "emoji": "🚀", "terminal": true}
+			]
+		},
+		"templates": {
+			"301": {
+				"fields": [
+					{"field": "udf_sline_2102", "label": "Special Field"}
+				]
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseInstanceConfig: %v", err)
+	}
+
+	sdpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/requests":
+			_, _ = w.Write([]byte(`{
+				"response_status":[{"status_code":2000,"status":"success"}],
+				"list_info":{"has_more_rows":false,"page":1,"row_count":8},
+				"requests":[{"id":"3010","subject":"Matching template ticket","status":{"id":"1","name":"Triaged"}}]
+			}`))
+		case "/api/v3/requests/3010":
+			_, _ = w.Write([]byte(`{
+				"response_status":{"status_code":2000,"status":"success"},
+				"request":{
+					"id":"3010",
+					"subject":"Matching template ticket",
+					"status":{"id":"1","name":"Triaged"},
+					"template":{"id":"301","name":"Custom Template"},
+					"udf_fields":{"udf_sline_2102":"SPECIAL-VALUE-301"}
+				}
+			}`))
+		case "/api/v3/requests/9990":
+			_, _ = w.Write([]byte(`{
+				"response_status":{"status_code":2000,"status":"success"},
+				"request":{
+					"id":"9990",
+					"subject":"Other template ticket",
+					"status":{"id":"1","name":"Triaged"},
+					"template":{"id":"999","name":"Default Template"},
+					"udf_fields":{"udf_sline_2102":"SHOULD-NOT-SHOW"}
+				}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer sdpSrv.Close()
+
+	var tgMu sync.Mutex
+	var lastEditTxt string
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.HasSuffix(r.URL.Path, "/editMessageText") {
+			tgMu.Lock()
+			lastEditTxt = string(body)
+			tgMu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":100,"chat":{"id":1000,"type":"private"}}}`))
+	}))
+	defer tgSrv.Close()
+
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cipher, err := crypto.NewCipher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("NewCipher: %v", err)
+	}
+	st := store.NewTechnicianStore(db, cipher)
+	if err := st.Upsert(ctx, store.TechnicianRecord{
+		TelegramUserID:    1000,
+		SDPTechnicianID:   "42",
+		SDPTechnicianName: "Alice Tech",
+	}, "alice-valid-token"); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	sdpSvc, err := sdp.NewService(sdpSrv.URL, "svc-token", "udf_sline_tg", false)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	sdpSvc.SetStatusRegistry(customCfg.StatusRegistry())
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	router := NewRouter(st, sdpSvc, 8, logger)
+	router.SetTemplateFields(customCfg.TemplateFields())
+
+	b, err := tgbot.New("123:TEST", tgbot.WithServerURL(tgSrv.URL), tgbot.WithSkipGetMe(), tgbot.WithNotAsyncHandlers())
+	if err != nil {
+		t.Fatalf("tgbot.New: %v", err)
+	}
+	router.Register(b)
+
+	sendCB := func(updateID int64, data string) string {
+		b.ProcessUpdate(ctx, &models.Update{
+			ID: updateID,
+			CallbackQuery: &models.CallbackQuery{
+				ID:   "cb-1",
+				From: models.User{ID: 1000},
+				Data: data,
+				Message: models.MaybeInaccessibleMessage{
+					Message: &models.Message{
+						ID:   100,
+						Chat: models.Chat{ID: 1000, Type: models.ChatTypePrivate},
+					},
+				},
+			},
+		})
+		tgMu.Lock()
+		defer tgMu.Unlock()
+		return lastEditTxt
+	}
+
+	// Custom ticket status "Triaged" renders custom emoji "🟣" in ticket list
+	gotList := sendCB(1, EncodeListCallback(sdp.FilterMyOpen, 1))
+	if !strings.Contains(gotList, "#3010 🟣 Matching template ticket") {
+		t.Fatalf("expected custom status emoji 🟣 in list button, got: %s", gotList)
+	}
+
+	got301 := sendCB(2, EncodeDetailCallback("3010", sdp.FilterMyOpen, 1))
+	if !strings.Contains(got301, "Special Field") || !strings.Contains(got301, "SPECIAL-VALUE-301") {
+		t.Fatalf("expected template 301 field in detail view, got: %s", got301)
+	}
+
+	got999 := sendCB(3, EncodeDetailCallback("9990", sdp.FilterMyOpen, 1))
+	if strings.Contains(got999, "Special Field") || strings.Contains(got999, "SHOULD-NOT-SHOW") {
+		t.Fatalf("did not expect template 301 field for template 999, got: %s", got999)
+	}
+}
+
+type mockCreateTicketProvider struct{}
+
+func (m *mockCreateTicketProvider) ID() string { return ListRouteCreateTicket }
+
+func (m *mockCreateTicketProvider) ListButtons(bc ListButtonContext) map[string]models.InlineKeyboardButton {
+	return map[string]models.InlineKeyboardButton{
+		config.ActionAddTicket: {
+			Text:         "➕ Add Ticket",
+			CallbackData: EncodeListActionCallback(m.ID(), bc.Filter, bc.Page, ""),
+		},
+	}
+}
+
+func (m *mockCreateTicketProvider) Handle(ctx context.Context, lac *ListActionContext) {
+	_, _ = lac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: lac.Callback.ID,
+		Text:            "Create Ticket wizard opened",
+	})
+}
+
+func TestRouter_AutoSyncedStatusesAndRefreshNotModified(t *testing.T) {
+	ctx := context.Background()
+
+	sdpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/statuses":
+			_, _ = w.Write([]byte(`{
+				"response_status":[{"status_code":2000,"status":"success"}],
+				"statuses":[
+					{"id":"2","name":"Открыта","internal_name":"Open","in_progress":true,"prominent":true},
+					{"id":"6","name":"В работе","internal_name":"In Progress","in_progress":true,"prominent":true},
+					{"id":"4","name":"Выполнена","internal_name":"Resolved","in_progress":false,"prominent":true}
+				],
+				"list_info":{"has_more_rows":false,"start_index":1,"row_count":100}
+			}`))
+		case "/api/v3/requests":
+			_, _ = w.Write([]byte(`{
+				"response_status":[{"status_code":2000,"status":"success"}],
+				"list_info":{"has_more_rows":false,"page":1,"row_count":8},
+				"requests":[{"id":"606","subject":"Auto-synced status ticket","status":{"id":"6","name":"В работе"}}]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer sdpSrv.Close()
+
+	var (
+		tgMu             sync.Mutex
+		sendMessageCalls int
+		editNotModified  bool
+	)
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		tgMu.Lock()
+		isNotMod := editNotModified
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			sendMessageCalls++
+		}
+		tgMu.Unlock()
+
+		if strings.HasSuffix(r.URL.Path, "/editMessageText") && isNotMod {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/answerCallbackQuery") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":100,"chat":{"id":1000,"type":"private"}}}`))
+	}))
+	defer tgSrv.Close()
+
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cipher, _ := crypto.NewCipher([]byte("0123456789abcdef0123456789abcdef"))
+	st := store.NewTechnicianStore(db, cipher)
+	_ = st.Upsert(ctx, store.TechnicianRecord{
+		TelegramUserID:    1000,
+		SDPTechnicianID:   "42",
+		SDPTechnicianName: "Alice Tech",
+	}, "alice-token")
+
+	sdpSvc, err := sdp.NewService(sdpSrv.URL, "svc-token", "udf_tg", false)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	// Sync statuses from /api/v3/statuses -> SQLite -> empty {} InstanceConfig
+	fetched, err := sdpSvc.FetchStatuses(ctx)
+	if err != nil {
+		t.Fatalf("FetchStatuses: %v", err)
+	}
+	statusStore := store.NewStatusStore(db)
+	rows := make([]store.RequestStatus, 0, len(fetched))
+	for _, s := range fetched {
+		rows = append(rows, store.RequestStatus{
+			SDPStatusID:  s.ID,
+			Name:         s.Name,
+			InternalName: s.InternalName,
+			InProgress:   s.InProgress,
+			Prominent:    s.Prominent,
+		})
+	}
+	if err := statusStore.ReplaceAll(ctx, rows); err != nil {
+		t.Fatalf("StatusStore.ReplaceAll: %v", err)
+	}
+	persisted, err := statusStore.ListAll(ctx)
+	if err != nil || len(persisted) != 3 {
+		t.Fatalf("StatusStore.ListAll: got %+v, err=%v", persisted, err)
+	}
+
+	emptyCfg, err := config.ParseInstanceConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("ParseInstanceConfig({}): %v", err)
+	}
+	sdpSvc.SetStatusRegistry(emptyCfg.BuildStatusRegistry(fetched))
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	router := NewRouter(st, sdpSvc, 8, logger)
+	router.SetUIConfig(emptyCfg.UIConfig())
+
+	b, err := tgbot.New("123:TEST", tgbot.WithServerURL(tgSrv.URL), tgbot.WithSkipGetMe(), tgbot.WithNotAsyncHandlers())
+	if err != nil {
+		t.Fatalf("tgbot.New: %v", err)
+	}
+	router.Register(b)
+
+	// Simulate Refresh returning "message is not modified": EditOrSendMessage must NOT fall back to sendMessage
+	tgMu.Lock()
+	editNotModified = true
+	tgMu.Unlock()
+
+	b.ProcessUpdate(ctx, &models.Update{
+		ID: 1,
+		CallbackQuery: &models.CallbackQuery{
+			ID:   "cb-refresh",
+			From: models.User{ID: 1000},
+			Data: EncodeListCallback(sdp.FilterMyOpen, 1),
+			Message: models.MaybeInaccessibleMessage{
+				Message: &models.Message{
+					ID:   100,
+					Chat: models.Chat{ID: 1000, Type: models.ChatTypePrivate},
+				},
+			},
+		},
+	})
+
+	tgMu.Lock()
+	if sendMessageCalls != 0 {
+		t.Fatalf("expected 0 duplicate sendMessage calls on 'message is not modified', got %d", sendMessageCalls)
+	}
+	tgMu.Unlock()
+}
+
+func TestRouter_DeclarativeLayoutsFeaturesAndFlows(t *testing.T) {
+	ctx := context.Background()
+
+	customCfg, err := config.ParseInstanceConfig([]byte(`{
+		"ticket_statuses": [
+			{"id": "2", "name": "Open", "internal_name": "Open", "emoji": "🟢"},
+			{"id": "6", "name": "Working", "internal_name": "In Progress", "emoji": "🔧"},
+			{"id": "4", "name": "Done", "internal_name": "Resolved", "emoji": "✅", "terminal": true}
+		],
+		"features": {
+			"ticket_list": {
+				"filters": ["grp", "my"],
+				"default_filter": "grp"
+			},
+			"tasks": {
+				"delete": false
+			}
+		},
+		"flows": {
+			"tasks": {
+				"mark_done_require_description": false,
+				"after_create": "task_list"
+			}
+		},
+		"layouts": {
+			"ticket_list": [
+				["add_ticket"]
+			],
+			"task_detail": [
+				["mark_done", "status"]
+			],
+			"labels": {
+				"add_ticket": "➕ New Request",
+				"task_detail.mark_done": "✅ Quick Complete",
+				"filter.grp": "Team Queue"
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseInstanceConfig: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		taskStat = "Working"
+	)
+	sdpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/requests":
+			_, _ = w.Write([]byte(`{
+				"response_status":[{"status_code":2000,"status":"success"}],
+				"list_info":{"has_more_rows":true,"page":1,"row_count":8},
+				"requests":[{"id":"700","subject":"Group ticket","status":{"id":"6","name":"Working"}}]
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/requests/700/tasks":
+			mu.Lock()
+			st := taskStat
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{
+				"response_status":[{"status_code":2000,"status":"success"}],
+				"list_info":{"has_more_rows":false,"page":1,"row_count":8},
+				"tasks":[{"id":"801","title":"Empty desc task","status":{"id":"6","name":"` + st + `"}}]
+			}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/requests/700/tasks":
+			_, _ = w.Write([]byte(`{
+				"response_status":{"status_code":2000,"status":"success"},
+				"task":{"id":"802","title":"Created task","status":{"id":"2","name":"Open"}}
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/requests/700/tasks/801":
+			mu.Lock()
+			st := taskStat
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{
+				"response_status":{"status_code":2000,"status":"success"},
+				"task":{"id":"801","title":"Empty desc task","status":{"id":"6","name":"` + st + `"}}
+			}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v3/requests/700/tasks/801":
+			mu.Lock()
+			taskStat = "Done"
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{
+				"response_status":{"status_code":2000,"status":"success"},
+				"task":{"id":"801","title":"Empty desc task","status":{"id":"4","name":"Done"}}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer sdpSrv.Close()
+
+	var (
+		tgMu        sync.Mutex
+		lastEditTxt string
+		lastSentTxt string
+		lastAnsTxt  string
+	)
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		tgMu.Lock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			lastEditTxt = string(body)
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			lastSentTxt = string(body)
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			lastAnsTxt = string(body)
+		}
+		tgMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/answerCallbackQuery") || strings.HasSuffix(r.URL.Path, "/deleteMessage") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":100,"chat":{"id":1000,"type":"private"}}}`))
+	}))
+	defer tgSrv.Close()
+
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_ = store.NewGroupStore(db).ReplaceAll(ctx, []store.TechnicianGroup{
+		{SDPTechnicianID: "42", SupportGroupID: "10", SupportGroupName: "Ops"},
+	})
+	cipher, _ := crypto.NewCipher([]byte("0123456789abcdef0123456789abcdef"))
+	st := store.NewTechnicianStore(db, cipher)
+	_ = st.Upsert(ctx, store.TechnicianRecord{
+		TelegramUserID:    1000,
+		SDPTechnicianID:   "42",
+		SDPTechnicianName: "Alice Tech",
+	}, "alice-token")
+
+	sdpSvc, _ := sdp.NewService(sdpSrv.URL, "svc-token", "udf_tg", false)
+	sdpSvc.SetStatusRegistry(customCfg.StatusRegistry())
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tasksProv := NewTasksProvider(sdpSvc, store.NewSupportRepStore(db), 8, logger)
+	tasksProv.SetUIConfig(customCfg.UIConfig())
+
+	router := NewRouter(st, sdpSvc, 8, logger, tasksProv)
+	router.SetUIConfig(customCfg.UIConfig())
+	router.RegisterListActionProviders(&mockCreateTicketProvider{})
+
+	b, _ := tgbot.New("123:TEST", tgbot.WithServerURL(tgSrv.URL), tgbot.WithSkipGetMe(), tgbot.WithNotAsyncHandlers(), tgbot.WithDefaultHandler(router.DefaultHandler))
+	router.Register(b)
+
+	// 1. /start opens configured default_filter "grp" ("Team Queue") with 4-zone order:
+	// Ticket (#700) -> Paginator (Page 1) -> Zone 3 (➕ New Request) -> Zone 4 (Filter | Refresh)
+	b.ProcessUpdate(ctx, &models.Update{
+		ID: 1,
+		Message: &models.Message{
+			ID:       10,
+			From:     &models.User{ID: 1000},
+			Chat:     models.Chat{ID: 1000, Type: models.ChatTypePrivate},
+			Text:     "/start",
+			Entities: []models.MessageEntity{{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 6}},
+		},
+	})
+	tgMu.Lock()
+	_, markupPart, hasMarkup := strings.Cut(lastSentTxt, `name="reply_markup"`)
+	if !hasMarkup {
+		t.Fatalf("expected reply_markup in ticket list payload, got: %s", lastSentTxt)
+	}
+	iItem := strings.Index(markupPart, "#700")
+	iPag := strings.Index(markupPart, "Page 1")
+	iAdd := strings.Index(markupPart, "➕ New Request")
+	iFlt := strings.Index(markupPart, "Team Queue")
+	iRef := strings.Index(markupPart, "Refresh •")
+	if iItem < 0 || iPag <= iItem || iAdd <= iPag || iFlt <= iAdd || iRef <= iFlt {
+		t.Fatalf("expected 4-zone order (Items -> Paginator -> Add -> Footer), got: %s", lastSentTxt)
+	}
+	tgMu.Unlock()
+
+	sendCB := func(id int64, data string) string {
+		b.ProcessUpdate(ctx, &models.Update{
+			ID: id,
+			CallbackQuery: &models.CallbackQuery{
+				ID:   "cb",
+				From: models.User{ID: 1000},
+				Data: data,
+				Message: models.MaybeInaccessibleMessage{
+					Message: &models.Message{ID: 100, Chat: models.Chat{ID: 1000, Type: models.ChatTypePrivate}},
+				},
+			},
+		})
+		tgMu.Lock()
+		defer tgMu.Unlock()
+		return lastEditTxt
+	}
+
+	// 2. Flattened task_detail shows "✅ Quick Complete" and "🔄 Status" directly (no "✏️ Edit"),
+	// and Status Picker's Back button returns directly to Task Detail ("v:801:1") instead of Edit Menu ("ed:801:1")
+	detTxt := sendCB(2, EncodeActionSubCallback("tsk", "700", sdp.FilterMyGroups, 1, "v:801:1"))
+	if !strings.Contains(detTxt, "✅ Quick Complete") || !strings.Contains(detTxt, "🔄 Status") || strings.Contains(detTxt, "✏️ Edit") {
+		t.Fatalf("expected flattened task_detail layout with custom label, got: %s", detTxt)
+	}
+	pickerTxt := sendCB(3, EncodeActionSubCallback("tsk", "700", sdp.FilterMyGroups, 1, "st:801:1"))
+	if !strings.Contains(pickerTxt, "Back to Task") || !strings.Contains(pickerTxt, "v:801:1") {
+		t.Fatalf("expected Status Picker Back button to route directly to Task Detail, got: %s", pickerTxt)
+	}
+
+	// 3. Handler-level feature gating: stale delete callback ("dl:801:1") is blocked when features.tasks.delete=false
+	_ = sendCB(4, EncodeActionSubCallback("tsk", "700", sdp.FilterMyGroups, 1, "dl:801:1"))
+	tgMu.Lock()
+	if !strings.Contains(lastAnsTxt, "disabled") {
+		t.Fatalf("expected disabled alert for blocked delete action, got: %s", lastAnsTxt)
+	}
+	tgMu.Unlock()
+
+	// 4. Flow mark_done_require_description=false completes task #801 immediately despite empty description
+	doneTxt := sendCB(5, EncodeActionSubCallback("tsk", "700", sdp.FilterMyGroups, 1, "dn:801:1"))
+	if !strings.Contains(doneTxt, "✅ Done") || strings.Contains(doneTxt, "Quick Complete") {
+		t.Fatalf("expected immediate completion without description prompt, got: %s", doneTxt)
+	}
+
+	// 5. Flow after_create="task_list" returns to Tasks for Ticket #700 list after creating a task
+	_ = sendCB(6, EncodeActionSubCallback("tsk", "700", sdp.FilterMyGroups, 1, "add"))
+	b.ProcessUpdate(ctx, &models.Update{
+		ID: 7,
+		Message: &models.Message{
+			ID:   11,
+			From: &models.User{ID: 1000},
+			Chat: models.Chat{ID: 1000, Type: models.ChatTypePrivate},
+			Text: "Created task",
+		},
+	})
+	tgMu.Lock()
+	if !strings.Contains(lastEditTxt, "Tasks for Ticket #700") {
+		t.Fatalf("expected after_create=task_list to render task list, got: %s", lastEditTxt)
+	}
+	tgMu.Unlock()
+}
+
+func TestEditOrSendMessage_NilKeyboardOmitsReplyMarkup(t *testing.T) {
+	ctx := context.Background()
+
+	var (
+		mu       sync.Mutex
+		requests []string
+	)
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, string(bodyBytes))
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":10,"date":1700000000,"chat":{"id":777,"type":"private"},"text":"ok"}}`))
+	}))
+	defer tgSrv.Close()
+
+	b, err := tgbot.New("123:TEST", tgbot.WithServerURL(tgSrv.URL), tgbot.WithSkipGetMe(), tgbot.WithNotAsyncHandlers())
+	if err != nil {
+		t.Fatalf("tgbot.New failed: %v", err)
+	}
+
+	EditOrSendMessage(ctx, b, 777, 0, "auth error message", nil)
+	EditOrSendMessage(ctx, b, 777, 10, "auth error edited", nil)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("expected 2 Telegram requests (sendMessage + editMessageText), got %d", len(requests))
+	}
+	for i, body := range requests {
+		if strings.Contains(body, `name="reply_markup"`) {
+			t.Fatalf("request %d unexpectedly sent reply_markup for nil keyboard: %s", i, body)
+		}
+	}
+}
+
+func TestTicketList_OmitsPaginatorOnSingleOrEmptyPage(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cipher, err := crypto.NewCipher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("NewCipher failed: %v", err)
+	}
+	st := store.NewTechnicianStore(db, cipher)
+	if err := st.Upsert(ctx, store.TechnicianRecord{
+		TelegramUserID:    555,
+		SDPTechnicianID:   "9001",
+		SDPTechnicianName: "Alice Tech",
+	}, "valid-token"); err != nil {
+		t.Fatalf("Upsert failed: %v", err)
+	}
+
+	var (
+		mu          sync.Mutex
+		sdpResponse = `{"response_status":[{"status_code":2000,"status":"success"}],"list_info":{"has_more_rows":false,"page":1,"row_count":8},"requests":[]}`
+		lastSentTxt string
+	)
+
+	sdpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		resp := sdpResponse
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(resp))
+	}))
+	defer sdpSrv.Close()
+
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		lastSentTxt = string(bodyBytes)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":10,"date":1700000000,"chat":{"id":555,"type":"private"},"text":"ok"}}`))
+	}))
+	defer tgSrv.Close()
+
+	sdpSvc, err := sdp.NewService(sdpSrv.URL, "svc-token", "udf_tg", false)
+	if err != nil {
+		t.Fatalf("sdp.NewService failed: %v", err)
+	}
+	router := NewRouter(st, sdpSvc, 8, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b, err := tgbot.New("123:TEST", tgbot.WithServerURL(tgSrv.URL), tgbot.WithSkipGetMe(), tgbot.WithNotAsyncHandlers())
+	if err != nil {
+		t.Fatalf("tgbot.New failed: %v", err)
+	}
+	router.Register(b)
+
+	sendStart := func(updateID int64) string {
+		b.ProcessUpdate(ctx, &models.Update{
+			ID: updateID,
+			Message: &models.Message{
+				ID:       int(updateID),
+				From:     &models.User{ID: 555},
+				Chat:     models.Chat{ID: 555, Type: models.ChatTypePrivate},
+				Text:     "/start",
+				Entities: []models.MessageEntity{{Type: models.MessageEntityTypeBotCommand, Offset: 0, Length: 6}},
+			},
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		return lastSentTxt
+	}
+
+	// Empty list on page 1 -> no paginator row in reply_markup
+	emptyBody := sendStart(1)
+	_, emptyMarkup, hasEmptyMarkup := strings.Cut(emptyBody, `name="reply_markup"`)
+	if !hasEmptyMarkup {
+		t.Fatalf("expected reply_markup on empty ticket list, got: %s", emptyBody)
+	}
+	if strings.Contains(emptyMarkup, "Page 1") || strings.Contains(emptyMarkup, `"callback_data":"noop"`) {
+		t.Fatalf("expected no paginator on empty ticket list, got: %s", emptyMarkup)
+	}
+
+	// Single page with items on page 1 -> no paginator row in reply_markup
+	mu.Lock()
+	sdpResponse = `{"response_status":[{"status_code":2000,"status":"success"}],"list_info":{"has_more_rows":false,"page":1,"row_count":8},"requests":[{"id":"701","subject":"Only ticket","status":{"id":"2","name":"Open"}}]}`
+	mu.Unlock()
+	singleBody := sendStart(2)
+	_, singleMarkup, hasSingleMarkup := strings.Cut(singleBody, `name="reply_markup"`)
+	if !hasSingleMarkup {
+		t.Fatalf("expected reply_markup on single-page ticket list, got: %s", singleBody)
+	}
+	if !strings.Contains(singleMarkup, "#701") {
+		t.Fatalf("expected ticket #701 in single-page list, got: %s", singleMarkup)
+	}
+	if strings.Contains(singleMarkup, "Page 1") || strings.Contains(singleMarkup, `"callback_data":"noop"`) {
+		t.Fatalf("expected no paginator on single-page ticket list, got: %s", singleMarkup)
+	}
+}
+
+func TestListCallbackWithReturnEncodingDecoding(t *testing.T) {
+	cb := EncodeListCallbackWithReturn(sdp.FilterMyOpen, 1, 8)
+	if cb != "l:my:1:8" {
+		t.Fatalf("expected l:my:1:8, got %q", cb)
+	}
+	f, page, ret, ok := DecodeListCallbackWithReturn(cb)
+	if !ok || f != sdp.FilterMyOpen || page != 1 || ret != 8 {
+		t.Fatalf("DecodeListCallbackWithReturn failed: f=%q page=%d ret=%d ok=%v", f, page, ret, ok)
+	}
+
+	// Backward-compatible DecodeListCallback ignores returnPage.
+	f2, page2, ok2 := DecodeListCallback(cb)
+	if !ok2 || f2 != sdp.FilterMyOpen || page2 != 1 {
+		t.Fatalf("DecodeListCallback failed: f=%q page=%d ok=%v", f2, page2, ok2)
+	}
+
+	// returnPage <= 1 omits the suffix.
+	if got := EncodeListCallbackWithReturn(sdp.FilterMyOpen, 1, 1); got != "l:my:1" {
+		t.Fatalf("expected l:my:1 for returnPage=1, got %q", got)
+	}
+	if _, _, _, ok := DecodeListCallbackWithReturn("l:my:1:1"); ok {
+		t.Fatalf("expected returnPage=1 to be rejected")
+	}
+	if _, _, _, ok := DecodeListCallbackWithReturn("l:my:1:abc"); ok {
+		t.Fatalf("expected non-numeric returnPage to be rejected")
+	}
+}
+
+func TestBuildPaginatorRowWithReturn(t *testing.T) {
+	pageCB := func(p int) string { return EncodeListCallback(sdp.FilterMyOpen, p) }
+	jumpCB := func(from int) string { return EncodeListCallbackWithReturn(sdp.FilterMyOpen, 1, from) }
+
+	// Page 1 without returnPage -> Page 1 is noop.
+	row1 := BuildPaginatorRowWithReturn(1, 0, true, false, pageCB, jumpCB)
+	if len(row1) != 2 || row1[0].Text != "Page 1" || row1[0].CallbackData != CallbackNoop || row1[1].CallbackData != "l:my:2" {
+		t.Fatalf("unexpected page 1 row: %+v", row1)
+	}
+
+	// Page 8 -> Page 8 jumps to page 1 carrying returnPage=8.
+	row8 := BuildPaginatorRowWithReturn(8, 0, true, false, pageCB, jumpCB)
+	if len(row8) != 3 || row8[0].CallbackData != "l:my:7" || row8[1].Text != "Page 8" || row8[1].CallbackData != "l:my:1:8" || row8[2].CallbackData != "l:my:9" {
+		t.Fatalf("unexpected page 8 row: %+v", row8)
+	}
+
+	// Page 1 with returnPage=8 -> sequential click on Page 1 returns to page 8.
+	row1Return := BuildPaginatorRowWithReturn(1, 8, true, false, pageCB, jumpCB)
+	if len(row1Return) != 2 || row1Return[0].Text != "Page 1" || row1Return[0].CallbackData != "l:my:8" || row1Return[1].CallbackData != "l:my:2" {
+		t.Fatalf("unexpected page 1 return row: %+v", row1Return)
+	}
+}
+
+func TestTicketListPageButtonJumpToFirstAndSequentialReturn(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cipher, err := crypto.NewCipher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("NewCipher failed: %v", err)
+	}
+	st := store.NewTechnicianStore(db, cipher)
+	if err := st.Upsert(ctx, store.TechnicianRecord{
+		TelegramUserID:    555,
+		SDPTechnicianID:   "9001",
+		SDPTechnicianName: "Alice Tech",
+	}, "valid-token"); err != nil {
+		t.Fatalf("Upsert failed: %v", err)
+	}
+
+	var (
+		mu            sync.Mutex
+		lastEditedTxt string
+	)
+
+	sdpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"response_status":[{"status_code":2000,"status":"success"}],"list_info":{"has_more_rows":true,"page":1,"row_count":8},"requests":[{"id":"701","subject":"Sample ticket","status":{"id":"2","name":"Open"}}]}`))
+	}))
+	defer sdpSrv.Close()
+
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		if strings.HasSuffix(r.URL.Path, "/editMessageText") || strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			mu.Lock()
+			lastEditedTxt = string(bodyBytes)
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":10,"date":1700000000,"chat":{"id":555,"type":"private"},"text":"ok"}}`))
+	}))
+	defer tgSrv.Close()
+
+	sdpSvc, err := sdp.NewService(sdpSrv.URL, "svc-token", "udf_tg", false)
+	if err != nil {
+		t.Fatalf("sdp.NewService failed: %v", err)
+	}
+	router := NewRouter(st, sdpSvc, 8, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b, err := tgbot.New("123:TEST", tgbot.WithServerURL(tgSrv.URL), tgbot.WithSkipGetMe(), tgbot.WithNotAsyncHandlers())
+	if err != nil {
+		t.Fatalf("tgbot.New failed: %v", err)
+	}
+	router.Register(b)
+
+	sendCB := func(updateID int64, data string) string {
+		b.ProcessUpdate(ctx, &models.Update{
+			ID: updateID,
+			CallbackQuery: &models.CallbackQuery{
+				ID:   "cb-" + data,
+				From: models.User{ID: 555},
+				Message: models.MaybeInaccessibleMessage{
+					Message: &models.Message{
+						ID:   10,
+						Chat: models.Chat{ID: 555, Type: models.ChatTypePrivate},
+					},
+				},
+				Data: data,
+			},
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		return lastEditedTxt
+	}
+
+	// 1. Open Page 8 -> Page 8 button should jump to Page 1 carrying returnPage=8 (l:my:1:8).
+	page8Body := sendCB(1, EncodeListCallback(sdp.FilterMyOpen, 8))
+	if !strings.Contains(page8Body, "Page 8") || !strings.Contains(page8Body, `"callback_data":"l:my:1:8"`) {
+		t.Fatalf("expected Page 8 button to jump to page 1 with returnPage=8, got: %s", page8Body)
+	}
+
+	// 2. Click Page 8 (l:my:1:8) -> lands on Page 1 with Page 1 button pointing back to Page 8 (l:my:8).
+	page1From8Body := sendCB(2, "l:my:1:8")
+	if !strings.Contains(page1From8Body, "Page 1") || !strings.Contains(page1From8Body, `"text":"Page 1","callback_data":"l:my:8"`) {
+		t.Fatalf("expected Page 1 button to return to page 8, got: %s", page1From8Body)
+	}
+
+	// 3. Sequential click on Page 1 (l:my:8) -> returns to Page 8, ready to jump to Page 1 again.
+	backTo8Body := sendCB(3, "l:my:8")
+	if !strings.Contains(backTo8Body, "Page 8") || !strings.Contains(backTo8Body, `"text":"Page 8","callback_data":"l:my:1:8"`) {
+		t.Fatalf("expected return to Page 8, got: %s", backTo8Body)
+	}
+
+	// 4. Navigating normally to Page 1 (l:my:1) resets Page 1 button to noop.
+	normalPage1Body := sendCB(4, "l:my:1")
+	if !strings.Contains(normalPage1Body, `"text":"Page 1","callback_data":"noop"`) {
+		t.Fatalf("expected normal Page 1 button to be noop, got: %s", normalPage1Body)
+	}
 }

@@ -11,6 +11,7 @@ import (
 const (
 	CallbackNoop         = "noop"
 	PrefixList           = "l:"
+	PrefixListAction     = "c:"
 	PrefixFilterPicker   = "fp:"
 	PrefixDetail         = "d:"
 	PrefixDetailAction   = "a:"
@@ -19,26 +20,49 @@ const (
 
 // EncodeListCallback builds callback_data for displaying a paginated request list.
 func EncodeListCallback(filter sdp.FilterKind, page int) string {
+	return EncodeListCallbackWithReturn(filter, page, 0)
+}
+
+// EncodeListCallbackWithReturn builds callback_data for displaying a paginated request list
+// with an optional returnPage ("l:<filter>:<page>:<returnPage>" when returnPage > 1).
+func EncodeListCallbackWithReturn(filter sdp.FilterKind, page, returnPage int) string {
 	if page < 1 {
 		page = 1
+	}
+	if returnPage > 1 {
+		return truncateCallback(fmt.Sprintf("%s%s:%d:%d", PrefixList, sdp.ParseFilterKind(string(filter)), page, returnPage))
 	}
 	return truncateCallback(fmt.Sprintf("%s%s:%d", PrefixList, sdp.ParseFilterKind(string(filter)), page))
 }
 
-// DecodeListCallback parses "l:<filter>:<page>".
+// DecodeListCallback parses "l:<filter>:<page>[:<returnPage>]".
 func DecodeListCallback(data string) (sdp.FilterKind, int, bool) {
+	filter, page, _, ok := DecodeListCallbackWithReturn(data)
+	return filter, page, ok
+}
+
+// DecodeListCallbackWithReturn parses "l:<filter>:<page>[:<returnPage>]".
+func DecodeListCallbackWithReturn(data string) (sdp.FilterKind, int, int, bool) {
 	if !strings.HasPrefix(data, PrefixList) {
-		return "", 0, false
+		return "", 0, 0, false
 	}
 	parts := strings.Split(strings.TrimPrefix(data, PrefixList), ":")
-	if len(parts) != 2 {
-		return "", 0, false
+	if len(parts) != 2 && len(parts) != 3 {
+		return "", 0, 0, false
 	}
 	page, err := strconv.Atoi(parts[1])
 	if err != nil || page < 1 {
-		return "", 0, false
+		return "", 0, 0, false
 	}
-	return sdp.ParseFilterKind(parts[0]), page, true
+	var returnPage int
+	if len(parts) == 3 {
+		rp, err := strconv.Atoi(parts[2])
+		if err != nil || rp < 2 {
+			return "", 0, 0, false
+		}
+		returnPage = rp
+	}
+	return sdp.ParseFilterKind(parts[0]), page, returnPage, true
 }
 
 // EncodeFilterPickerCallback builds callback_data for opening the inline Filter Picker dialog.
@@ -124,6 +148,38 @@ func DecodeActionCallback(data string) (actionID, ticketID string, filter sdp.Fi
 		sub = parts[4]
 	}
 	return parts[0], parts[1], sdp.ParseFilterKind(parts[2]), p, sub, true
+}
+
+// EncodeListActionCallback builds callback_data for a pluggable v2 ticket-list action
+// (e.g., Create Ticket): "c:<actionID>:<filter>:<page>[:<sub>]".
+func EncodeListActionCallback(actionID string, filter sdp.FilterKind, page int, sub string) string {
+	if page < 1 {
+		page = 1
+	}
+	base := fmt.Sprintf("%s%s:%s:%d", PrefixListAction, actionID, sdp.ParseFilterKind(string(filter)), page)
+	if sub != "" {
+		base += ":" + sub
+	}
+	return truncateCallback(base)
+}
+
+// DecodeListActionCallback parses "c:<actionID>:<filter>:<page>[:<sub>]".
+func DecodeListActionCallback(data string) (actionID string, filter sdp.FilterKind, page int, sub string, valid bool) {
+	if !strings.HasPrefix(data, PrefixListAction) {
+		return "", "", 0, "", false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(data, PrefixListAction), ":", 4)
+	if len(parts) < 3 || parts[0] == "" {
+		return "", "", 0, "", false
+	}
+	p, err := strconv.Atoi(parts[2])
+	if err != nil || p < 1 {
+		return "", "", 0, "", false
+	}
+	if len(parts) == 4 {
+		sub = parts[3]
+	}
+	return parts[0], sdp.ParseFilterKind(parts[1]), p, sub, true
 }
 
 func truncateCallback(s string) string {

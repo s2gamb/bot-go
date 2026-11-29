@@ -5,8 +5,38 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	botsdp "github.com/s2gamb/bot-go/internal/sdp"
 	"github.com/s2gamb/sdp-go"
 )
+
+func testFormatter() *Formatter {
+	reg := botsdp.NewStatusRegistry(
+		[]botsdp.TicketStatus{
+			{Name: "Open", Emoji: "🟢"},
+			{Name: "Assigned", Emoji: "🔵"},
+			{Name: "In Progress", Emoji: "🔧"},
+			{Name: "On Hold", Emoji: "🟡"},
+			{Name: "Waiting for customer", Emoji: "⏳"},
+			{Name: "Resolved", Emoji: "✅"},
+			{Name: "Closed", Emoji: "⚫", Terminal: true},
+			{Name: "Cancelled", Emoji: "❌", Terminal: true},
+		},
+		botsdp.TaskStatusConfig{
+			Initial:   "Open",
+			Completed: "Completed",
+			Options: []botsdp.TaskStatusOption{
+				{Code: "op", Name: "Open", Emoji: "🟢"},
+				{Code: "ip", Name: "In Progress", Emoji: "🔧"},
+				{Code: "cm", Name: "Completed", Emoji: "✅", Terminal: true},
+			},
+		},
+	)
+	return NewFormatter(reg, map[string][]TemplateField{
+		"301": {
+			{Field: "udf_sline_2102", Label: "Order ID"},
+		},
+	})
+}
 
 func TestSanitizeHTMLForTelegram(t *testing.T) {
 	raw := `
@@ -45,6 +75,7 @@ func TestSanitizeAndTruncateHTML_BalancedTags(t *testing.T) {
 }
 
 func TestFormatButtonLabel_And_TicketDetail(t *testing.T) {
+	f := testFormatter()
 	longDesc := `<p>` + strings.Repeat("Кириллица и ASCII текст с картинкой <img src='x'/> ", 120) + `</p>`
 	req := &sdp.DefaultRequest{
 		StandardRequest: sdp.StandardRequest{
@@ -61,7 +92,7 @@ func TestFormatButtonLabel_And_TicketDetail(t *testing.T) {
 		},
 	}
 
-	btn := FormatButtonLabel(*req)
+	btn := f.TicketButtonLabel(*req)
 	if utf8.RuneCountInString(btn) > maxButtonLabelRunes {
 		t.Fatalf("button label exceeded max runes (%d): %q", utf8.RuneCountInString(btn), btn)
 	}
@@ -69,7 +100,7 @@ func TestFormatButtonLabel_And_TicketDetail(t *testing.T) {
 		t.Fatalf("expected ticket ID + status prefix on button label, got: %q", btn)
 	}
 
-	detail := FormatTicketDetail(req, "https://sdp.local/WorkOrder.do?woMode=viewWO&woID=606")
+	detail := f.TicketDetail(req, "https://sdp.local/WorkOrder.do?woMode=viewWO&woID=606")
 	if utf8.RuneCountInString(detail) > telegramMaxRunes {
 		t.Fatalf("detail message exceeded 4096 runes: %d", utf8.RuneCountInString(detail))
 	}
@@ -100,7 +131,7 @@ func TestFormatButtonLabel_Padding(t *testing.T) {
 		t.Fatalf("expected trailing spaces and dot for short label, got %q", short)
 	}
 
-	// Exact length: "#42 ⚪ " is 6 runes, so 72 runes of subject = 78 runes total (no dot/padding)
+	// Exact length: "#42 ⚪ " is 6 runes, so 122 runes of subject = 128 runes total (no dot/padding)
 	exactSubj := strings.Repeat("a", maxButtonLabelRunes-utf8.RuneCountInString("#42 ⚪ "))
 	exact := FormatButtonLabel(sdp.DefaultRequest{
 		StandardRequest: sdp.StandardRequest{
@@ -123,41 +154,30 @@ func TestFormatButtonLabel_Padding(t *testing.T) {
 			Subject: longSubj,
 		},
 	})
-	if utf8.RuneCountInString(truncated) != maxButtonLabelRunes {
-		t.Fatalf("expected truncated length %d, got %d (%q)", maxButtonLabelRunes, utf8.RuneCountInString(truncated), truncated)
-	}
-	if !strings.HasSuffix(truncated, "…") {
-		t.Fatalf("expected trailing ellipsis for truncated label, got %q", truncated)
+	if utf8.RuneCountInString(truncated) != maxButtonLabelRunes || !strings.HasSuffix(truncated, "…") {
+		t.Fatalf("expected truncated label with ellipsis, got %q", truncated)
 	}
 }
 
-func TestFormatButtonLabel_StatusEmoji(t *testing.T) {
+func TestFormatter_StatusEmojiMapping(t *testing.T) {
+	f := testFormatter()
 	cases := []struct {
 		status string
 		want   string
 	}{
-		{"Открыта", "#1 🟢 Test"},
-		{"Назначена", "#1 🔵 Test"},
-		{"В работе", "#1 🔧 Test"},
-		{"Тестирование", "#1 🧪 Test"},
-		{"Запланирована", "#1 📅 Test"},
-		{"Приостановлена", "#1 🟡 Test"},
-		{"Ожидание информации", "#1 ⏳ Test"},
-		{"На согласовании", "#1 📝 Test"},
-		{"Запрос разработчикам", "#1 💻 Test"},
-		{"Закрыта", "#1 ⚫ Test"},
 		{"Open", "#1 🟢 Test"},
+		{"Assigned", "#1 🔵 Test"},
 		{"In Progress", "#1 🔧 Test"},
 		{"On Hold", "#1 🟡 Test"},
 		{"Waiting for customer", "#1 ⏳ Test"},
 		{"Resolved", "#1 ✅ Test"},
 		{"Closed", "#1 ⚫ Test"},
 		{"Cancelled", "#1 ❌ Test"},
-		{"Custom", "#1 ⚪ Test"},
+		{"UnconfiguredCustomStatus", "#1 ⚪ Test"},
 	}
 
 	for _, tc := range cases {
-		got := FormatButtonLabel(sdp.DefaultRequest{
+		got := f.TicketButtonLabel(sdp.DefaultRequest{
 			StandardRequest: sdp.StandardRequest{
 				ID:      "1",
 				Subject: "Test",
@@ -167,6 +187,49 @@ func TestFormatButtonLabel_StatusEmoji(t *testing.T) {
 		if !strings.HasPrefix(got, tc.want) {
 			t.Errorf("status %q: expected prefix %q, got %q", tc.status, tc.want, got)
 		}
+	}
+
+	// Verify NoEmoji status renders cleanly without extra spaces.
+	noEmojiReg := botsdp.NewStatusRegistry(
+		[]botsdp.TicketStatus{
+			{Name: "Выполнена", NoEmoji: true, Terminal: true},
+		},
+		botsdp.TaskStatusConfig{
+			Options: []botsdp.TaskStatusOption{
+				{Code: "4", Name: "Выполнена", NoEmoji: true, Terminal: true},
+			},
+		},
+	)
+	nf := NewFormatter(noEmojiReg, nil)
+	ticketBtn := nf.TicketButtonLabel(sdp.DefaultRequest{
+		StandardRequest: sdp.StandardRequest{
+			ID:      "10",
+			Subject: "Done ticket",
+			Status:  &sdp.StatusRef{Ref: sdp.Ref{Name: "Выполнена"}},
+		},
+	})
+	if !strings.HasPrefix(ticketBtn, "#10 Done ticket") {
+		t.Fatalf("expected no double space for NoEmoji ticket button, got %q", ticketBtn)
+	}
+	taskBtn := nf.TaskButtonLabel(sdp.DefaultTask{
+		StandardTask: sdp.StandardTask{
+			ID:     "20",
+			Title:  "Done task",
+			Status: &sdp.StatusRef{Ref: sdp.Ref{Name: "Выполнена"}},
+		},
+	})
+	if !strings.HasPrefix(taskBtn, "#20 Done task") {
+		t.Fatalf("expected no double space for NoEmoji task button, got %q", taskBtn)
+	}
+	taskDetail := nf.TaskDetail("10", &sdp.DefaultTask{
+		StandardTask: sdp.StandardTask{
+			ID:     "20",
+			Title:  "Done task",
+			Status: &sdp.StatusRef{Ref: sdp.Ref{Name: "Выполнена"}},
+		},
+	})
+	if !strings.Contains(taskDetail, "<b>Status:</b> Выполнена\n") {
+		t.Fatalf("expected clean Status line without leading space, got:\n%s", taskDetail)
 	}
 }
 
@@ -194,5 +257,103 @@ func TestSanitizeHTMLForTelegram_CollapsesWhitespaceAndNbspLines(t *testing.T) {
 	want := "Доброе утро, коллеги!\n\nBest regards,\n\nManvel Margaryan\n\n<b>Hello</b> <i>World</i>\n<pre>  indented\n\n\n  code</pre>"
 	if got != want {
 		t.Fatalf("unexpected sanitized output:\ngot:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestFormatTicketDetail_TemplateExtraFields(t *testing.T) {
+	req := &sdp.DefaultRequest{
+		StandardRequest: sdp.StandardRequest{
+			ID:       "707",
+			Subject:  "Template 301 Ticket",
+			Template: &sdp.TemplateRef{Ref: sdp.Ref{ID: "301", Name: "Special Request"}},
+			Category: &sdp.Ref{Name: "Hardware"},
+		},
+		UDFFields: map[string]any{
+			"udf_sline_2102":       "ACME-9000",
+			"udf_pick_1":           map[string]any{"id": "10", "name": "Gold"},
+			"udf_multiselect_8191": []any{map[string]any{"name": "Alpha"}, map[string]any{"name": "Beta"}},
+			"udf_date_1":           map[string]any{"display_value": "Nov 27, 2026 12:00 PM", "value": "1795694400000"},
+			"udf_long_1":           float64(42),
+			"udf_bool_1":           true,
+			"udf_empty":            nil,
+		},
+	}
+
+	got := FormatTicketDetail(
+		req,
+		"",
+		TemplateField{Field: "udf_sline_2102", Label: "Order ID"},
+		TemplateField{Field: "udf_pick_1", Label: "Tier"},
+		TemplateField{Field: "udf_multiselect_8191", Label: "Approvers"},
+		TemplateField{Field: "udf_date_1", Label: "Target Date"},
+		TemplateField{Field: "udf_long_1", Label: "Count"},
+		TemplateField{Field: "udf_bool_1", Label: "Urgent"},
+		TemplateField{Field: "udf_empty", Label: "Empty"},
+		TemplateField{Field: "udf_missing", Label: "Missing"},
+		TemplateField{Field: "category", Label: "Category"},
+	)
+
+	for _, want := range []string{
+		"<b>Order ID:</b> ACME-9000\n",
+		"<b>Tier:</b> Gold\n",
+		"<b>Approvers:</b> Alpha, Beta\n",
+		"<b>Target Date:</b> Nov 27, 2026 12:00 PM\n",
+		"<b>Count:</b> 42\n",
+		"<b>Urgent:</b> Yes\n",
+		"<b>Category:</b> Hardware\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q in detail output:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"<b>Empty:</b>", "<b>Missing:</b>"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("did not expect %q in detail output:\n%s", unwanted, got)
+		}
+	}
+
+	// Formatter.TicketDetail applies template 301 fields automatically and ignores non-matching templates
+	f := testFormatter()
+	if !strings.Contains(f.TicketDetail(req, ""), "<b>Order ID:</b> ACME-9000\n") {
+		t.Fatal("expected Formatter.TicketDetail to render template 301 field")
+	}
+	reqOther := *req
+	reqOther.Template = &sdp.TemplateRef{Ref: sdp.Ref{ID: "999", Name: "Other"}}
+	if strings.Contains(f.TicketDetail(&reqOther, ""), "Order ID") {
+		t.Fatal("did not expect Formatter.TicketDetail to render template 301 field for template 999")
+	}
+
+	// Empty SDPTime on optional timestamp field should be omitted, and epoch-only date UDF should format cleanly
+	reqDates := &sdp.DefaultRequest{
+		StandardRequest: sdp.StandardRequest{
+			ID:                 "708",
+			Subject:            "Date & Overflow Test",
+			ScheduledStartTime: &sdp.SDPTime{},
+			ShortDescription:   strings.Repeat("Short description fallback content ", 110),
+		},
+		UDFFields: map[string]any{
+			"udf_date_epoch": map[string]any{"display_value": "", "value": "1700000000000"},
+			"udf_huge_1":     strings.Repeat("A", 1200),
+			"udf_huge_2":     strings.Repeat("B", 1200),
+			"udf_huge_3":     strings.Repeat("C", 1200),
+		},
+	}
+	gotDates := FormatTicketDetail(
+		reqDates,
+		"https://sdp.local/WorkOrder.do?woMode=viewWO&woID=708",
+		TemplateField{Field: "scheduled_start_time", Label: "Scheduled Start"},
+		TemplateField{Field: "udf_date_epoch", Label: "Epoch Date"},
+		TemplateField{Field: "udf_huge_1", Label: "Huge 1"},
+		TemplateField{Field: "udf_huge_2", Label: "Huge 2"},
+		TemplateField{Field: "udf_huge_3", Label: "Huge 3"},
+	)
+	if strings.Contains(gotDates, "<b>Scheduled Start:</b>") {
+		t.Fatalf("expected empty ScheduledStartTime to be omitted, got:\n%s", gotDates)
+	}
+	if !strings.Contains(gotDates, "<b>Epoch Date:</b> 2023-11-14 22:13 UTC") {
+		t.Fatalf("expected epoch date fallback formatting, got:\n%s", gotDates)
+	}
+	if utf8.RuneCountInString(gotDates) > telegramMaxRunes {
+		t.Fatalf("expected detail with large extraFields + ShortDescription <= %d runes, got %d", telegramMaxRunes, utf8.RuneCountInString(gotDates))
 	}
 }

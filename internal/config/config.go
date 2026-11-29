@@ -27,6 +27,7 @@ type Config struct {
 	SDPTelegramField   string
 	TokenEncryptionKey []byte
 	DBPath             string
+	ConfigPath         string
 	RequestsPerPage    int
 	BotMode            BotMode
 	WebhookURL         string
@@ -34,9 +35,10 @@ type Config struct {
 	WebhookSecret      string
 	SDPInsecureTLS     bool
 	LogLevel           slog.Level
+	Instance           *InstanceConfig
 }
 
-// Load reads configuration from process environment variables.
+// Load reads configuration from process environment variables and config.json.
 func Load() (*Config, error) {
 	return LoadFromEnv(os.Getenv)
 }
@@ -49,6 +51,7 @@ func LoadFromEnv(getenv func(string) string) (*Config, error) {
 		SDPServiceToken:   strings.TrimSpace(getenv("SDP_SERVICE_TOKEN")),
 		SDPTelegramField:  strings.TrimSpace(getenv("SDP_TELEGRAM_FIELD")),
 		DBPath:            strings.TrimSpace(getenv("DB_PATH")),
+		ConfigPath:        strings.TrimSpace(getenv("CONFIG_PATH")),
 		RequestsPerPage:   8,
 		BotMode:           BotModePolling,
 		WebhookURL:        strings.TrimSpace(getenv("WEBHOOK_URL")),
@@ -82,6 +85,9 @@ func LoadFromEnv(getenv func(string) string) (*Config, error) {
 
 	if cfg.DBPath == "" {
 		cfg.DBPath = "./data/bot.db"
+	}
+	if cfg.ConfigPath == "" {
+		cfg.ConfigPath = "./config.json"
 	}
 
 	if rawPerPage := strings.TrimSpace(getenv("REQUESTS_PER_PAGE")); rawPerPage != "" {
@@ -130,6 +136,12 @@ func LoadFromEnv(getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("config: invalid LOG_LEVEL %q (expected debug, info, warn, error)", rawLevel)
 		}
 	}
+
+	instanceCfg, err := LoadInstanceConfig(cfg.ConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	cfg.Instance = instanceCfg
 
 	return cfg, nil
 }
