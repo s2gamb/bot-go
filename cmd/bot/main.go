@@ -65,13 +65,24 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("init sdp service: %w", err)
 	}
-
 	syncGroupsOnStartup(ctx, db, sdpSvc, logger)
 	syncSupportRepsOnStartup(ctx, db, sdpSvc, logger)
+	syncStatusesOnStartup(ctx, db, sdpSvc, logger)
 
+	syncedStatuses := loadPersistedStatuses(ctx, db, logger)
+	sdpSvc.SetStatusRegistry(cfg.Instance.BuildStatusRegistry(syncedStatuses))
+
+	uiCfg := cfg.Instance.UIConfig()
 	repStore := store.NewSupportRepStore(db)
 	tasksProvider := bot.NewTasksProvider(sdpSvc, repStore, cfg.RequestsPerPage, logger)
+	tasksProvider.SetUIConfig(uiCfg)
+	createTicketProvider := bot.NewCreateTicketProvider(sdpSvc, logger)
+	createTicketProvider.SetUIConfig(uiCfg)
+
 	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger, tasksProvider)
+	router.RegisterListActionProviders(createTicketProvider)
+	router.SetTemplateFields(cfg.Instance.TemplateFields())
+	router.SetUIConfig(uiCfg)
 
 	opts := []tgbot.Option{
 		tgbot.WithDefaultHandler(router.DefaultHandler),
@@ -196,4 +207,58 @@ func syncSupportRepsOnStartup(ctx context.Context, db *sql.DB, sdpSvc *sdp.Servi
 	}
 
 	logger.Info("synced support reps on startup", "count", len(rows))
+}
+
+func syncStatusesOnStartup(ctx context.Context, db *sql.DB, sdpSvc *sdp.Service, logger *slog.Logger) {
+	syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	statuses, err := sdpSvc.FetchStatuses(syncCtx)
+	if err != nil {
+		logger.Warn("startup statuses sync failed; falling back to cached SQLite statuses and config.json", "err", err)
+		return
+	}
+
+	rows := make([]store.RequestStatus, 0, len(statuses))
+	for _, st := range statuses {
+		rows = append(rows, store.RequestStatus{
+			SDPStatusID:  st.ID,
+			Name:         st.Name,
+			InternalName: st.InternalName,
+			Description:  st.Description,
+			Color:        st.Color,
+			InProgress:   st.InProgress,
+			StopTimer:    st.StopTimer,
+			Prominent:    st.Prominent,
+		})
+	}
+
+	if err := store.NewStatusStore(db).ReplaceAll(syncCtx, rows); err != nil {
+		logger.Warn("failed to persist startup statuses sync", "err", err)
+		return
+	}
+
+	logger.Info("synced request statuses on startup", "count", len(rows))
+}
+
+func loadPersistedStatuses(ctx context.Context, db *sql.DB, logger *slog.Logger) []sdp.SyncedStatus {
+	rows, err := store.NewStatusStore(db).ListAll(ctx)
+	if err != nil {
+		logger.Warn("failed to load cached request statuses from sqlite", "err", err)
+		return nil
+	}
+	out := make([]sdp.SyncedStatus, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, sdp.SyncedStatus{
+			ID:           r.SDPStatusID,
+			Name:         r.Name,
+			InternalName: r.InternalName,
+			Description:  r.Description,
+			Color:        r.Color,
+			InProgress:   r.InProgress,
+			StopTimer:    r.StopTimer,
+			Prominent:    r.Prominent,
+		})
+	}
+	return out
 }

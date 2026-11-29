@@ -9,14 +9,16 @@ import (
 )
 
 func TestFormatTaskButtonLabel(t *testing.T) {
+	f := testFormatter()
+
 	shortTask := sdp.DefaultTask{
 		StandardTask: sdp.StandardTask{
 			ID:     "101",
 			Title:  "Replace toner",
-			Status: &sdp.StatusRef{Ref: sdp.Ref{Name: "Открыта"}},
+			Status: &sdp.StatusRef{Ref: sdp.Ref{Name: "Open"}},
 		},
 	}
-	label := FormatTaskButtonLabel(shortTask)
+	label := f.TaskButtonLabel(shortTask)
 	if utf8.RuneCountInString(label) != maxButtonLabelRunes {
 		t.Fatalf("expected padded length %d, got %d (%q)", maxButtonLabelRunes, utf8.RuneCountInString(label), label)
 	}
@@ -27,11 +29,11 @@ func TestFormatTaskButtonLabel(t *testing.T) {
 	longTask := sdp.DefaultTask{
 		StandardTask: sdp.StandardTask{
 			ID:     "102",
-			Title:  "Very long task title that definitely exceeds the seventy-eight rune Telegram button limit",
-			Status: &sdp.StatusRef{Ref: sdp.Ref{Name: "Выполнена"}},
+			Title:  "Very long task title that definitely exceeds the one hundred and twenty-eight rune Telegram inline button label width limit so it gets truncated",
+			Status: &sdp.StatusRef{Ref: sdp.Ref{Name: "Completed"}},
 		},
 	}
-	longLabel := FormatTaskButtonLabel(longTask)
+	longLabel := f.TaskButtonLabel(longTask)
 	if utf8.RuneCountInString(longLabel) != maxButtonLabelRunes {
 		t.Fatalf("expected truncated length %d, got %d (%q)", maxButtonLabelRunes, utf8.RuneCountInString(longLabel), longLabel)
 	}
@@ -53,24 +55,25 @@ func TestFormatTaskListHeader(t *testing.T) {
 }
 
 func TestFormatTaskDetail(t *testing.T) {
+	f := testFormatter()
 	desc := "<p>Check <b>cartridge</b> &amp; <img src='/inline/1.png'/></p>"
 	task := &sdp.DefaultTask{
 		StandardTask: sdp.StandardTask{
 			ID:              "501",
 			Title:           "Inspect printer",
 			Description:     &desc,
-			Status:          &sdp.StatusRef{Ref: sdp.Ref{Name: "В работе"}},
+			Status:          &sdp.StatusRef{Ref: sdp.Ref{Name: "In Progress"}},
 			Owner:           &sdp.UserRef{Ref: sdp.Ref{Name: "Alice Tech"}},
 			PercentComplete: 50,
 		},
 	}
 
-	out := FormatTaskDetail("606", task)
+	out := f.TaskDetail("606", task)
 	for _, want := range []string{
 		"Task #501",
 		"Ticket #606",
 		"Inspect printer",
-		"🔧 В работе",
+		"🔧 In Progress",
 		"Alice Tech",
 		"50%",
 		"<b>cartridge</b>",

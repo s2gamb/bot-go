@@ -100,4 +100,27 @@ func main() {
 	}
 
 	fmt.Printf("Synced %d support reps (with non-empty login_name) into %s\n", len(repRows), dbPath)
+
+	statuses, err := sdpSvc.FetchStatuses(ctx)
+	if err != nil {
+		log.Fatalf("fetch request statuses: %v", err)
+	}
+	statusRows := make([]store.RequestStatus, 0, len(statuses))
+	for _, st := range statuses {
+		statusRows = append(statusRows, store.RequestStatus{
+			SDPStatusID:  st.ID,
+			Name:         st.Name,
+			InternalName: st.InternalName,
+			Description:  st.Description,
+			Color:        st.Color,
+			InProgress:   st.InProgress,
+			StopTimer:    st.StopTimer,
+			Prominent:    st.Prominent,
+		})
+	}
+	if err := store.NewStatusStore(db).ReplaceAll(ctx, statusRows); err != nil {
+		log.Fatalf("save request statuses: %v", err)
+	}
+
+	fmt.Printf("Synced %d request statuses into %s\n", len(statusRows), dbPath)
 }

@@ -20,6 +20,7 @@ type Service struct {
 	telegramField string
 	httpClient    *http.Client
 	serviceClient *sdp.Client
+	statuses      *StatusRegistry
 }
 
 // NewService creates a new SupportCenter Plus service wrapper.
@@ -60,6 +61,19 @@ func NewService(baseURL, serviceToken, telegramField string, insecureTLS bool) (
 		httpClient:    httpClient,
 		serviceClient: svcClient,
 	}, nil
+}
+
+// SetStatusRegistry attaches instance-specific ticket and task status definitions to the service.
+func (s *Service) SetStatusRegistry(reg *StatusRegistry) {
+	s.statuses = reg
+}
+
+// Statuses returns the configured StatusRegistry (may be nil if not configured).
+func (s *Service) Statuses() *StatusRegistry {
+	if s == nil {
+		return nil
+	}
+	return s.statuses
 }
 
 // ClientForToken creates an sdp.Client authenticated with a specific technician's authtoken.
@@ -165,7 +179,7 @@ func (s *Service) ListRequests(
 		return nil, err
 	}
 
-	opts := BuildListOptions(filter, techID, groupIDs, page, perPage)
+	opts := BuildListOptions(filter, techID, groupIDs, s.statuses.ExcludedOpenTicketStatuses(), page, perPage)
 	return cli.Requests.List(ctx, opts)
 }
 
@@ -266,8 +280,60 @@ func (s *Service) FetchSupportReps(ctx context.Context) ([]SupportRepInfo, error
 	return reps, nil
 }
 
+// FetchStatuses fetches all non-deleted request statuses via sdp-go's StatusesService using the service token.
+func (s *Service) FetchStatuses(ctx context.Context) ([]SyncedStatus, error) {
+	var (
+		result     []SyncedStatus
+		seenIDs    = make(map[string]struct{})
+		startIndex = 1
+	)
+	const rowCount = 100
+
+	for {
+		listResp, err := s.serviceClient.Statuses.List(ctx, &sdp.ListOptions{
+			StartIndex: startIndex,
+			RowCount:   rowCount,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list statuses (start_index %d): %w", startIndex, err)
+		}
+
+		for _, st := range listResp.Statuses {
+			if st.Deleted {
+				continue
+			}
+			id := strings.TrimSpace(st.ID)
+			name := strings.TrimSpace(st.Name)
+			if id == "" || name == "" {
+				continue
+			}
+			if _, dup := seenIDs[id]; dup {
+				continue
+			}
+			seenIDs[id] = struct{}{}
+			result = append(result, SyncedStatus{
+				ID:           id,
+				Name:         name,
+				InternalName: strings.TrimSpace(st.InternalName),
+				Description:  strings.TrimSpace(st.Description),
+				Color:        strings.TrimSpace(st.Color),
+				InProgress:   st.InProgress,
+				StopTimer:    st.StopTimer,
+				Prominent:    st.Prominent,
+			})
+		}
+
+		if !listResp.ListInfo.HasMoreRows || len(listResp.Statuses) == 0 {
+			break
+		}
+		startIndex += len(listResp.Statuses)
+	}
+
+	return result, nil
+}
+
 // CreateTask creates a new task under a ticket using the technician's own authtoken,
-// assigning it to ownerTechID with StatusOpen ("Открыта").
+// assigning it to ownerTechID with the configured initial task status (if any).
 // Note: SupportCenter Plus inherits the account from the parent request and rejects "account" as read-only.
 func (s *Service) CreateTask(
 	ctx context.Context,
@@ -283,9 +349,11 @@ func (s *Service) CreateTask(
 
 	payload := map[string]any{
 		"title": title,
-		"status": map[string]any{
-			"name": StatusOpen,
-		},
+	}
+	if initialStatus := s.statuses.TaskInitialStatus(); initialStatus != "" {
+		payload["status"] = map[string]any{
+			"name": initialStatus,
+		}
 	}
 	if ownerTechID != "" {
 		payload["owner"] = map[string]any{
@@ -363,7 +431,7 @@ func (s *Service) UpdateTaskDescription(
 	return cli.Requests.UpdateTask(ctx, ticketID, taskID, payload)
 }
 
-// CompleteTaskWithDescription sets a task's description and marks its status as StatusCompleted ("Выполнена")
+// CompleteTaskWithDescription sets a task's description and marks its status as the configured completed status
 // in a single PUT request using the technician's own authtoken.
 func (s *Service) CompleteTaskWithDescription(
 	ctx context.Context,
@@ -372,6 +440,11 @@ func (s *Service) CompleteTaskWithDescription(
 	taskID string,
 	description string,
 ) (*sdp.DefaultTask, error) {
+	completedStatus := s.statuses.TaskCompletedStatus()
+	if completedStatus == "" {
+		return nil, errors.New("sdp: completed task status is not configured")
+	}
+
 	cli, err := s.ClientForToken(userToken)
 	if err != nil {
 		return nil, err
@@ -380,7 +453,7 @@ func (s *Service) CompleteTaskWithDescription(
 	payload := map[string]any{
 		"description": description,
 		"status": map[string]any{
-			"name": StatusCompleted,
+			"name": completedStatus,
 		},
 	}
 

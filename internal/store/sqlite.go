@@ -40,6 +40,18 @@ CREATE TABLE IF NOT EXISTS support_reps (
 );
 
 CREATE INDEX IF NOT EXISTS idx_support_reps_name ON support_reps(name COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS request_statuses (
+    sdp_status_id TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    internal_name TEXT NOT NULL DEFAULT '',
+    description   TEXT NOT NULL DEFAULT '',
+    color         TEXT NOT NULL DEFAULT '',
+    in_progress   INTEGER NOT NULL DEFAULT 1,
+    stop_timer    INTEGER NOT NULL DEFAULT 0,
+    prominent     INTEGER NOT NULL DEFAULT 0,
+    updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 `
 
 // OpenSQLite opens and initializes a SQLite database at dbPath and applies migrations.

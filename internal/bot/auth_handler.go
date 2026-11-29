@@ -9,7 +9,6 @@ import (
 
 	tgbot "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
-	"github.com/s2gamb/bot-go/internal/sdp"
 	"github.com/s2gamb/bot-go/internal/store"
 	sdpgo "github.com/s2gamb/sdp-go"
 )
@@ -117,8 +116,8 @@ func (r *Router) handleAuthCommand(ctx context.Context, b *tgbot.Bot, update *mo
 			InlineKeyboard: [][]models.InlineKeyboardButton{
 				{
 					{
-						Text:         "📋 Open My Tickets",
-						CallbackData: EncodeListCallback(sdp.FilterMyOpen, 1),
+						Text:         "Open My Tickets",
+						CallbackData: EncodeListCallback(r.uiConfig().DefaultFilter(), 1),
 					},
 				},
 			},

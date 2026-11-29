@@ -1,14 +1,14 @@
-# Technical Specification: SupportCenter Plus Telegram Bot (`bot-go`)
+# Technical Specification: SupportCenter / ServiceDesk Plus Telegram Bot (`bot-go`)
 
-## 1. Overview & Goals
+## 1. Overview & Design Principles
 
-`bot-go` is a Go-based Telegram bot for internal IT/Support technicians to browse and inspect tickets in **ManageEngine SupportCenter Plus (On-Premise)** via private 1-on-1 Telegram DMs.
+`bot-go` is a Go-based Telegram bot for internal IT and Customer Support technicians to browse, inspect, and act on tickets and tasks in **ManageEngine SupportCenter Plus / ServiceDesk Plus (On-Premise)** via private 1-on-1 Telegram DMs.
 
-### 1.1 v1 Scope
-- **Strictly read-only** ticket browsing and inspection on demand (no ticket mutations, no proactive notifications).
-- **Per-technician effective RBAC**: Every ticket query runs using the technician's own SupportCenter `authtoken`, ensuring SupportCenter Plus enforces their exact role, site/account scope, and group visibility.
-- **Inline-button SPA UX**: Single-message navigation with an inline filter picker, paginated request list, and ticket detail view.
-- **Extensible architecture**: Pluggable sub-dialog/action registry on the ticket detail view to support v2 modules (Tasks, Notes & Conversations, Time Entries, Resolution, Image Viewing, Write Actions, Notifications).
+### 1.1 Core Principles
+- **Per-Technician Effective RBAC**: Every ticket/task read and write executes using the authenticated technician's own SupportCenter `authtoken`. SupportCenter Plus enforces the technician's exact role, account/site scope, and support-group permissions.
+- **Zero-Config Instance Discovery**: On startup (and via the `sync-groups` CLI), the bot uses the service token to pre-sync support-group memberships (`/api/v3/support_groups`), active support reps (`/api/v3/technicians`), and request statuses (`/api/v3/statuses`) into SQLite—automatically deriving terminal status exclusions (`!in_progress`), status emojis (`internal_name` / `stop_timer` / `color`), compact status IDs, and default task lifecycle statuses for any instance language.
+- **Single-Message Inline SPA UX**: Browsing, filtering, pickers, and sub-dialogs operate in place by editing the active bot message (`EditMessageText`), automatically cleaning up ephemeral user text inputs (`DeleteMessage`) and treating unchanged `Refresh` clicks as clean no-ops.
+- **Plug-and-Play Declarative `config.json`**: A single optional-override `config.json` controls status/emoji overrides, per-template extra fields, granular feature flags (`features`), workflow rules (`flows`), 2D screen action grids (`layouts`), per-template layout overrides, and custom button/filter labels—allowing different bot deployments to vary menus and flows with zero code changes.
 
 ---
 
@@ -16,9 +16,10 @@
 
 - **Language**: Go `1.25.5` (`github.com/s2gamb/bot-go`)
 - **Telegram Bot Framework**: `github.com/go-telegram/bot` (`v1.28.0+`)
-- **SupportCenter Plus Client**: `github.com/s2gamb/sdp-go` (update to `v0.0.0-20261114120450-2b1370faa190` or newer, which includes `TechniciansService` and `SearchCriterion`)
-- **Database**: Embedded SQLite via pure-Go `modernc.org/sqlite` (no CGO required)
-- **Encryption**: AES-256-GCM for encrypting per-technician `authtoken` values at rest
+- **SupportCenter Plus Client**: `github.com/s2gamb/sdp-go`
+- **Database**: Embedded SQLite via pure-Go `modernc.org/sqlite` (WAL mode, `CGO_ENABLED=0`)
+- **Encryption**: AES-256-GCM for encrypting per-technician `authtoken` credentials at rest
+- **HTML Sanitization**: `golang.org/x/net/html` converting SupportCenter HTML into safe Telegram HTML
 
 ---
 
@@ -27,113 +28,73 @@
 ```text
 bot-go/
 ├── cmd/
-│   └── bot/
-│       └── main.go              # Entrypoint, wiring, graceful shutdown, polling/webhook startup
+│   ├── bot/
+│   │   └── main.go              # Entrypoint, startup reference sync, polling/webhook lifecycle
+│   └── sync-groups/
+│       └── main.go              # Standalone CLI syncing groups, support reps & statuses into SQLite
 ├── internal/
 │   ├── config/
-│   │   └── config.go            # Environment-based configuration & validation
+│   │   ├── config.go            # Environment variable configuration & validation
+│   │   ├── instance.go          # Single-file config.json parser & synced StatusRegistry builder
+│   │   └── ui.go                # Declarative features, flows, screen action grids & label overrides
 │   ├── crypto/
-│   │   └── aesgcm.go            # AES-256-GCM encrypt/decrypt helpers
+│   │   └── aesgcm.go            # AES-256-GCM authenticated encryption for stored tokens
 │   ├── store/
-│   │   ├── sqlite.go            # SQLite connection, migrations
-│   │   └── technicians.go       # CRUD for linked technician records & encrypted tokens
+│   │   ├── sqlite.go            # SQLite connection, WAL pragmas, schema migrations
+│   │   ├── technicians.go       # Linked technician records & encrypted personal tokens
+│   │   ├── groups.go            # Synced technician <-> support group memberships
+│   │   ├── support_reps.go      # Synced active support reps (alphabetical pagination)
+│   │   └── statuses.go          # Synced /api/v3/statuses cache
 │   ├── sdp/
-│   │   ├── service.go           # Wrapper around sdp-go (service client + per-user client factory)
-│   │   └── filters.go           # Mapping UI filter presets -> sdp.ListOptions / SearchCriterion
+│   │   ├── service.go           # Service-token sync methods + per-technician API operations
+│   │   ├── filters.go           # Ticket list filter presets -> sdp.ListOptions / SearchCriterion
+│   │   └── statuses.go          # StatusRegistry, emoji inference, compact status picker codes
 │   ├── bot/
-│   │   ├── router.go            # Command & callback_data routing + auth middleware
-│   │   ├── auth_handler.go      # /auth <token>, /logout, identity verification flow
-│   │   ├── list_handler.go      # /start, request list rendering, paginator, filter picker dialog
-│   │   ├── detail_handler.go    # Ticket detail view + pluggable action registry
-│   │   └── callback.go          # Compact callback_data encoder/decoder (<= 64 bytes)
+│   │   ├── router.go            # DM-only & auth middleware, command/callback/text dispatch
+│   │   ├── menu.go              # Universal 4-zone grid compiler, paginator & EditOrSendMessage
+│   │   ├── callback.go          # Compact stateless callback_data codecs (<= 64 bytes)
+│   │   ├── dialog.go            # Ephemeral TTL-backed PendingDialog state for text inputs
+│   │   ├── auth_handler.go      # /auth <token>, /logout, /help, identity verification
+│   │   ├── list_handler.go      # /start, 4-zone Ticket List & Filter Picker dialog
+│   │   ├── detail_handler.go    # Ticket Detail view + DetailActionProvider & ListActionProvider
+│   │   ├── tasks_action.go      # Tasks module (list, detail, create, complete, edit, delete)
+│   │   ├── status_picker.go     # Reusable inline status selector keyboard
+│   │   └── tech_picker.go       # Reusable paginated support-rep selector keyboard
 │   └── format/
-│       ├── html.go              # SupportCenter HTML -> Telegram HTML converter & [Image] placeholder
-│       └── ticket.go            # Ticket list button labels & detail message formatter (<= 4096 chars)
-├── go.mod
-├── go.sum
+│       ├── html.go              # SupportCenter HTML -> Telegram HTML sanitizer & [Image] marker
+│       ├── ticket.go            # Ticket button labels, template UDF extraction & detail formatter
+│       └── tasks.go             # Task button labels, list header & detail formatter
+├── config.json                  # Instance overrides, template fields, features, flows & layouts
+├── Dockerfile
+├── docker-compose.yml
 └── SPEC.md
 ```
 
 ---
 
-## 4. Authentication, Authorization & Identity Mapping
+## 4. Authentication, Authorization & Reference Sync
 
 ### 4.1 Two-Token Security Model
 1. **Service Token (`SDP_SERVICE_TOKEN`)**:
-   - Used **only** for identity verification: looking up a technician in SupportCenter Plus by their Telegram User ID stored in a configured additional field (`SDP_TELEGRAM_FIELD`) via `Technicians.FindByField`.
-   - Never used to fetch or display tickets to users.
+   - Used **only** for background/startup metadata discovery and identity lookup:
+     - `Technicians.FindByField` matching Telegram User ID against `SDP_TELEGRAM_FIELD`.
+     - `SupportGroups.List` / `SupportGroups.Get` populating `technician_groups`.
+     - `Technicians.List` populating active assignable `support_reps`.
+     - `Statuses.List` (`/api/v3/statuses`) populating non-deleted `request_statuses`.
+   - **Never** used to list, read, or mutate tickets/tasks on behalf of users.
 2. **Technician Token (User-Provided)**:
-   - Each technician runs `/auth <authtoken>` in a private DM with the bot.
-   - The bot **immediately deletes** the incoming `/auth` message from the chat so the raw token does not linger in chat history.
-   - The bot verifies:
-     1. The Telegram user's `From.ID` matches a technician in SupportCenter Plus (`Technicians.FindByField(ctx, cfg.SDPTelegramField, strconv.FormatInt(userID, 10))`).
-     2. The provided `authtoken` is valid by making a lightweight authenticated call to SupportCenter Plus (e.g., `Requests.List` with `RowCount: 1` or `Technicians.Get` for their own ID).
-   - The token is encrypted with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) and stored in SQLite alongside `telegram_user_id`, `sdp_technician_id`, `sdp_technician_name`, and `updated_at`.
+   - Technicians run `/auth <authtoken>` in a private 1-on-1 DM.
+   - The bot **immediately deletes** the `/auth` message from chat history, verifies the user's Telegram ID exists on exactly one technician profile in SupportCenter, validates the `authtoken` against `/api/v3/requests`, and stores the token encrypted with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) in SQLite.
+   - Updates outside private DMs (`ChatTypePrivate`) are rejected. Any `401`/`403`/invalid-key response from SupportCenter prompts re-authentication via `/auth <new_token>`.
 
-### 4.2 Chat Topology & Middleware
-- **Private DMs only**: Updates from groups, supergroups, or channels are ignored (or politely rejected).
-- **Auth Middleware**: Every command/callback (except `/auth` and `/help`) checks:
-  - Does `telegram_user_id` exist in SQLite with a stored token?
-  - If not, prompt the user to authenticate via `/auth <your_api_token>` (only if their Telegram ID is registered in SupportCenter, or give a generic unauthorized message if not found).
-  - If a SupportCenter API call returns `401 Unauthorized` / invalid token, prompt the technician to re-authenticate with `/auth <new_token>`.
+### 4.2 Commands
+- `/start` — Opens the Ticket List screen on the configured `features.ticket_list.default_filter` (default: `my`, page 1).
+- `/auth <token>` — Validates and stores the technician's personal SupportCenter API token (deletes the user's message).
+- `/logout` — Clears active dialogs and deletes the technician's stored token from SQLite.
+- `/cancel` — Aborts any active `PendingDialog` text-input prompt and returns to the originating screen.
+- `/help` — Displays usage instructions.
 
-### 4.3 Commands
-- `/start` — Opens the main ticket list view (default filter: **My Open Tickets**, page 1).
-- `/auth <token>` — Links and validates the technician's SupportCenter `authtoken` (deletes the user's message).
-- `/logout` — Removes the stored encrypted token from SQLite.
-- `/help` — Brief usage instructions.
-
----
-
-## 5. UX & Navigation Flow
-
-All browsing happens in-place by editing the active bot message (`EditMessageText`) via inline keyboards.
-
-### 5.1 Callback Data Encoding
-Telegram limits `callback_data` to **64 bytes**. Use a compact, versioned/delimited format:
-- `l:<filter>:<page>` — Render ticket list (e.g., `l:my:1`, `l:un:2`, `l:grp:1`)
-- `fp:<page>` — Open Filter Picker dialog (preserving current page or resetting to 1 on selection)
-- `d:<ticket_id>:<filter>:<page>` — Open Ticket Detail View (retaining return context for `« Back`)
-- `noop` — Non-interactive indicator button (e.g., `Page 1/5`)
-
-### 5.2 Main Ticket List View (`/start` / `l:<filter>:<page>`)
-- **Message Header**: Active filter name, total/page indicator (e.g., `📋 My Open Tickets — Page 1`).
-- **Inline Keyboard Layout**:
-  1. **Top Row (Filter Picker)**: `[ 🔍 Filter: My Open Tickets ▾ ]` (`callback_data: fp:<page>`)
-  2. **Middle Rows (Tickets)**: Up to `REQUESTS_PER_PAGE` rows, 1 button per ticket:
-     - Label format: `#<ID> · <Subject>` (truncated cleanly to fit mobile screens, e.g., ~40–50 chars, optionally prefixed with priority/status indicator).
-     - `callback_data: d:<id>:<filter>:<page>`
-  3. **Bottom Row (Paginator)**:
-     - `[ « Prev ]` (omitted or `noop` on page 1) | `[ Page N ]` (`noop`) | `[ Next » ]` (omitted or `noop` when `!ListInfo.HasMoreRows`)
-
-### 5.3 Filter Picker Dialog (`fp:<page>`)
-Edits the current message to display filter choices as inline buttons:
-- `[ ✓ My Open Tickets ]` (`l:my:1`) — Default on `/start`. Requests assigned to the current technician with open/non-closed status.
-- `[ Unassigned Tickets ]` (`l:un:1`) — Open requests with no assigned technician.
-- `[ All My Groups ]` (`l:grp:1`) — Open requests belonging to any technician group the user is a member of (resolved from their Technician record or SupportCenter filter).
-- `[ « Cancel ]` (`l:<current_filter>:<page>`)
-
-*(Exact `SearchFields` / `FilterBy` criteria will be verified against the SupportCenter Plus On-Premise v3 API responses during implementation.)*
-
-### 5.4 Ticket Detail View (`d:<id>:<filter>:<page>`)
-Fetches `Requests.Get(ctx, id)` using the technician's own `authtoken`.
-
-- **Message Body** (Telegram HTML parse mode, capped at 4096 chars):
-  - **Header**: `#<ID> — <Subject>` + clickable link to the ticket in SupportCenter web UI (`<SDP_BASE_URL>/WorkOrder.do?woMode=viewWO&woID=<ID>` or configurable URL template).
-  - **Metadata**: Status, Priority, Group, Assigned Technician, Requester, Created Time, Due By Time.
-  - **Description**:
-    - Sanitized from SupportCenter HTML into safe Telegram HTML (`<b>`, `<i>`, `<code>`, `<pre>`, `<a>`, newlines).
-    - `<img>` tags replaced with `[Image]` placeholders in v1.
-    - Truncated gracefully with `… (truncated)` if the total message approaches Telegram's 4096-character limit.
-- **Inline Keyboard**:
-  - **Pluggable Action Rows (v2 extension point)**:
-    - Defined via a `DetailActionProvider` interface/registry (e.g., `Tasks`, `Notes & Conversations`, `Time Entries`, `Resolution`, `View Images`).
-    - Empty in v1; adding a v2 sub-dialog only requires registering a new provider and callback prefix without modifying list/detail core logic.
-  - **Bottom Navigation Row**: `[ 🔄 Refresh ]` (`d:<id>:<filter>:<page>`) | `[ « Back to List ]` (`l:<filter>:<page>`)
-
----
-
-## 6. Database Schema (SQLite)
+### 4.3 SQLite Schema
 
 ```sql
 CREATE TABLE IF NOT EXISTS technicians (
@@ -145,38 +106,269 @@ CREATE TABLE IF NOT EXISTS technicians (
     created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS technician_groups (
+    sdp_technician_id  TEXT NOT NULL,
+    support_group_id   TEXT NOT NULL,
+    support_group_name TEXT NOT NULL DEFAULT '',
+    updated_at         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (sdp_technician_id, support_group_id)
+);
+
+CREATE TABLE IF NOT EXISTS support_reps (
+    sdp_technician_id TEXT PRIMARY KEY,
+    name              TEXT NOT NULL,
+    login_name        TEXT NOT NULL,
+    updated_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS request_statuses (
+    sdp_status_id TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    internal_name TEXT NOT NULL DEFAULT '',
+    description   TEXT NOT NULL DEFAULT '',
+    color         TEXT NOT NULL DEFAULT '',
+    in_progress   INTEGER NOT NULL DEFAULT 1,
+    stop_timer    INTEGER NOT NULL DEFAULT 0,
+    prominent     INTEGER NOT NULL DEFAULT 0,
+    updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 ```
 
-- `encrypted_token` + `nonce`: AES-256-GCM ciphertext of the technician's SupportCenter `authtoken`.
-- `TOKEN_ENCRYPTION_KEY`: 32-byte key (hex or base64 encoded) provided via environment variable.
+On startup, `cmd/bot` refreshes `technician_groups`, `support_reps`, and `request_statuses` (logging a warning without failing boot if SDP is momentarily unreachable, falling back to cached SQLite rows).
 
 ---
 
-## 7. Configuration & Deployment
+## 5. Single-File `config.json` Specification
 
-All configuration is loaded from environment variables (with sensible defaults where appropriate):
+All sections in `config.json` are optional (`{}` is valid). Unknown JSON fields and trailing tokens are rejected at startup so typos fail fast.
+
+### 5.1 Auto-Synced Statuses & Optional Overrides
+From `request_statuses` (`/api/v3/statuses`), `InstanceConfig.BuildStatusRegistry` automatically configures:
+- **Code**: `sdp_status_id` (e.g., `"1"`, `"2"`, `"301"`, `"901"`).
+- **Terminal / Open-Filter Exclusion**: `!in_progress` (automatically excludes `Resolved`, `Closed`, and `Cancelled` from open ticket lists).
+- **Emoji Inference**:
+  1. `internal_name`: `Open` → `🔴`, `Assigned` → `🟠`, `In Progress` → `🔥`, `Onhold` → `⚪`, `Resolved` → *(no emoji)*, `Closed` → `⚫`, `Cancelled` → `❌`.
+  2. Fallback: `!in_progress` → `⚫`, `stop_timer == true` → `⏳`, hex `color` hue bucket, or `⚪`.
+- **Task Defaults**: When `task_statuses` is omitted, `initial` resolves to `internal_name == "Open"`, `completed` resolves to `internal_name == "Resolved"`, and `options` defaults to `[Open, In Progress, Onhold, Resolved, Closed, Cancelled]`.
+
+Optional `ticket_statuses` entries in `config.json` match synced statuses by `id`, `internal_name`, or `name` to override `emoji` (set `"emoji": ""` to disable the emoji), `terminal`, `selectable`, or `code`.
+
+### 5.2 Complete `config.json` Schema
+
+```json
+{
+  "ticket_statuses": [
+    { "id": "301", "emoji": "💻" },
+    { "id": "601", "emoji": "🟡", "selectable": true }
+  ],
+  "task_statuses": {
+    "initial": "Open",
+    "completed": "Resolved",
+    "options": [
+      { "code": "op", "name": "Open", "emoji": "🟢" }
+    ]
+  },
+  "templates": {
+    "301": {
+      "name": "External Link Request",
+      "fields": [
+        { "field": "udf_sline_2102", "label": "Link" }
+      ],
+      "ticket_detail_layout": [
+        ["assign_me", "tasks"]
+      ]
+    }
+  },
+  "features": {
+    "ticket_list": {
+      "filters": ["my", "un", "grp"],
+      "default_filter": "my"
+    },
+    "ticket_create": { "enabled": true },
+    "ticket_edit": {
+      "enabled": true,
+      "assign_me": true,
+      "edit_status": true,
+      "edit_technician": true
+    },
+    "tasks": {
+      "enabled": true,
+      "create": true,
+      "mark_done": true,
+      "edit_status": true,
+      "edit_owner": true,
+      "edit_description": true,
+      "delete": true
+    },
+    "notes": {
+      "enabled": true,
+      "add_note": true,
+      "reply": true
+    },
+    "resolution": {
+      "enabled": true,
+      "edit": true
+    }
+  },
+  "flows": {
+    "tasks": {
+      "mark_done_require_description": true,
+      "delete_confirm": true,
+      "after_create": "task_detail"
+    },
+    "ticket_edit": {
+      "assign_me_confirm": false,
+      "allow_unassign": true
+    },
+    "notes": {
+      "default_visibility": "private"
+    },
+    "resolution": {
+      "transition_status": "",
+      "confirm_resolve": true
+    }
+  },
+  "layouts": {
+    "ticket_list": [["add_ticket"]],
+    "ticket_detail": [
+      ["assign_me", "edit"],
+      ["tasks", "notes"],
+      ["resolution"]
+    ],
+    "ticket_edit": [["status", "technician"]],
+    "task_list": [["add"]],
+    "task_detail": [
+      ["mark_done"],
+      ["edit"],
+      ["delete"]
+    ],
+    "task_edit": [
+      ["owner"],
+      ["status"],
+      ["description"]
+    ],
+    "note_list": [["add_note", "reply"]],
+    "resolution_detail": [["edit", "resolve"]],
+    "labels": {
+      "tasks": "Tasks",
+      "ticket_detail.mark_done": "Complete",
+      "filter.my": "My Open Tickets"
+    }
+  }
+}
+```
+
+> **Defense in Depth**: Disabling a capability under `features` hides its button from `BuildActionGrid` **and** blocks direct/stale callback execution in the corresponding handler.
+
+---
+
+## 6. Universal 4-Zone Screen Anatomy & Callback Protocol
+
+### 6.1 Universal 4-Zone Screen Layout
+Every inline-keyboard screen renders top-to-bottom using the same four zones:
+
+1. **Zone 1 — Content / Choice Rows**: Paginated items or selector options (1 button per row, padded/truncated to 128 runes).
+2. **Zone 2 — Paginator Row**: `[ « Prev ]` | `[ Page N ]` (on `N > 1`, jumps to page 1 carrying `returnPage = N`; on page 1, a sequential click returns to `returnPage`, otherwise `noop`) | `[ Next » ]`.
+3. **Zone 3 — Configurable Action Grid**: `layouts.<screen>` (`[][]string`) compiled via `BuildActionGrid`—resolving registered/enabled actions, applying `layouts.labels` (`"<screen>.<action>"` → `"<action>"` → default), and compacting empty rows automatically.
+4. **Zone 4 — Standardized Navigation Footer**: Structural navigation invariants (`[ Filter: <Name> ▾ ] [ Refresh • ]` on `ticket_list`; `[ Refresh • ] [ « Back ... ]` on sub-screens; `[ Cancel ]` on prompts) ensuring no custom layout can create a dead-end screen.
+
+### 6.2 Canonical Screen Matrix
+
+| Screen Key | Route Prefix | Default Zone 3 Grid | Allowed Action IDs | Zone 4 Footer |
+| :--- | :---: | :--- | :--- | :--- |
+| `ticket_list` | `l:` / `fp:` / `c:` | `[["add_ticket"]]` | `add_ticket` | `[ Filter: <Name> ▾ ] [ Refresh • ]` |
+| `ticket_detail` | `d:` / `a:` | `[["assign_me", "edit"], ["tasks", "notes"], ["resolution"]]` | `assign_me`, `edit`, `status`, `technician`, `tasks`, `notes`, `resolution` | `[ Refresh • ] [ « Back to List ]` |
+| `ticket_edit` *(v2)* | `a:edt:` | `[["status", "technician"]]` | `status`, `technician` | `[ « Back to Ticket ]` |
+| `task_list` | `a:tsk:` | `[["add"]]` | `add` | `[ Refresh • ] [ « Back to Ticket ]` |
+| `task_detail` | `a:tsk:` | `[["mark_done"], ["edit"], ["delete"]]` | `mark_done`, `edit`, `status`, `owner`, `description`, `delete` | `[ Refresh • ] [ « Back to Tasks ]` + `[ « Back to Ticket ]` |
+| `task_edit` | `a:tsk:` | `[["owner"], ["status"], ["description"]]` | `owner`, `status`, `description`, `delete` | `[ « Back to Task ]` |
+| `note_list` *(v2)* | `a:nts:` | `[["add_note", "reply"]]` | `add_note`, `reply` | `[ Refresh • ] [ « Back to Ticket ]` |
+| `resolution_detail` *(v2)* | `a:res:` | `[["edit", "resolve"]]` | `edit`, `resolve` | `[ Refresh • ] [ « Back to Ticket ]` |
+
+### 6.3 Stateless Callback Wire Protocol (`<= 64` Bytes)
+
+| Prefix | Format | Purpose | Worst-Case Bytes |
+| :---: | :--- | :--- | :---: |
+| `noop` | `noop` | Non-interactive page indicator | 4 |
+| `l:` | `l:<filter>:<page>[:<returnPage>]` | Render Ticket List (`my`, `un`, `grp`) | <= 16 |
+| `fp:` | `fp:<filter>:<page>` | Open Filter Picker | <= 13 |
+| `c:` | `c:<id>:<filter>:<page>[:<sub>]` | Root `ListActionProvider` (`c:new:...`) | <= 35 |
+| `d:` | `d:<ticketID>:<filter>:<page>` | Open Ticket Detail | <= 22 |
+| `a:` | `a:<id>:<ticketID>:<filter>:<page>[:<sub>]` | `DetailActionProvider` (`tsk`, `edt`, `nts`, `res`) | <= 55 |
+
+---
+
+## 7. Implemented Modules
+
+### 7.1 Ticket List & Filter Picker (`l:`, `fp:`)
+- **Filters**: `my` (*My Open Tickets*), `un` (*Unassigned Tickets*), `grp` (*All My Groups* via `technician_groups`), all excluding `StatusRegistry.ExcludedOpenTicketStatuses()`.
+- **4-Zone Rendering**:
+  1. Ticket buttons (`#<ID> <StatusEmoji> <Subject>`).
+  2. Paginator (`alwaysShow = false`, shown only when multiple pages exist).
+  3. Zone 3 (`layouts.ticket_list`, default `[["add_ticket"]]`, auto-compacted until `CreateTicketProvider` is registered).
+  4. Footer `[ Filter: <Name> ▾ ] [ Refresh • ]` (Filter button omitted automatically if only one filter is enabled in `features.ticket_list.filters`).
+
+### 7.2 Ticket Detail (`d:`)
+- Displays clickable web UI link (`WorkOrder.do?woMode=viewWO&woID=<ID>`), Status (with overdue indicator), Priority, Group, Technician, Requester (with VIP `⭐`), Created/Due timestamps, per-template extra UDF/standard fields (`templates[<template.id>].fields`, capped per-field and total to stay `<= 4096` runes), and sanitized HTML description (`Description` or `ShortDescription` fallback).
+- Renders Zone 3 via `TicketDetailGrid(templateID)` across registered `DetailActionProvider`s, followed by `[ Refresh • ] [ « Back to List ]`.
+
+### 7.3 Tasks Module (`a:tsk:`)
+- **Sub-routes**: `""` / `p:<taskPage>` (list), `add` / `cancel` (create task dialog), `v:<taskID>:<taskPage>` (detail), `dn:<taskID>:<taskPage>` / `dnc:...` (mark done + optional description prompt), `ed:<taskID>:<taskPage>` (edit menu), `st:...` / `ss:<taskID>:<taskPage>:<code>` (status picker), `ot:<taskID>:<taskPage>:<repPage>` / `os:<taskID>:<taskPage>:<techID|0>` (owner picker), `ds:...` / `dsc:...` (edit description dialog), `dl:...` / `dlc:...` (delete task + optional confirm).
+- **Flattened Layout Support**: Placing `status`, `owner`, `description`, or `delete` directly on `layouts.task_detail` (without `edit`) automatically routes sub-dialog `« Back` / `« Cancel` buttons directly back to `Task Detail`.
+
+---
+
+## 8. Canonical v2 Module Contracts
+
+New modules plug into `Router` by implementing `DetailActionProvider` (or `ListActionProvider`) and optionally `TextInputProvider`, reusing `BuildActionGrid`, `BuildPaginatorRow`, `BuildStatusPickerKeyboard`, `BuildTechPickerKeyboard`, and `EditOrSendMessage`.
+
+### 8.1 Ticket Quick Actions & Edit (`ActionRouteTicketEdit = "edt"`)
+- **Exposed `ticket_detail` Buttons**:
+  - `assign_me`: Shown when `features.ticket_edit.assign_me` is `true` and `req.Technician.ID != tech.SDPTechnicianID`. Routes to `a:edt:<ticketID>:<filter>:<page>:me` (executes `Requests.Update` setting `technician.id = tech.SDPTechnicianID`, or renders confirmation `mec` when `flows.ticket_edit.assign_me_confirm == true`).
+  - `edit`: Shown when `edit_status || edit_technician` is `true`. Opens `ScreenTicketEdit` (`a:edt:<ticketID>:<filter>:<page>`).
+  - `status` / `technician`: Also exposed directly in `TicketButtons` so instances can place them directly onto `layouts.ticket_detail` without an intermediate `ticket_edit` screen.
+- **Sub-routes**:
+  - `st` / `ss:<code>`: Uses `BuildStatusPickerKeyboard` backed by `StatusRegistry.TicketOptions()` and `ResolveTicketCode(code)`.
+  - `ot:<repPage>` / `os:<techID|0>`: Uses `BuildTechPickerKeyboard` backed by `SupportRepStore`, honoring `flows.ticket_edit.allow_unassign`.
+
+### 8.2 Notes & Conversations (`ActionRouteNotes = "nts"`)
+- **Exposed `ticket_detail` Button**: `notes` (`Notes`).
+- **Screens & Sub-routes**:
+  - `ScreenNoteList` (`""` / `p:<notePage>`): 4-zone list of request notes/conversations → Paginator → Zone 3 `[["add_note", "reply"]]` → Footer `[ Refresh • ] [ « Back to Ticket ]`.
+  - `v:<noteID>:<notePage>`: Sanitized full note/message view with author, timestamp, visibility badge (`🔒 Private` / `🌐 Public`), and `[ « Back to Notes ]`.
+  - `add` / `rep`: `TextInputProvider` dialogs creating an internal/public note (`Requests.AddNote`, honoring `flows.notes.default_visibility` and optional `vis:pub`/`vis:prv` toggle) or replying to the requester.
+
+### 8.3 Resolution (`ActionRouteResolution = "res"`)
+- **Exposed `ticket_detail` Button**: `resolution` (`Resolution`).
+- **Screen & Sub-routes (`ScreenResolutionDetail`)**:
+  - `""`: Displays current sanitized ticket resolution (or empty state) with Zone 3 `[["edit", "resolve"]]` and Footer `[ Refresh • ] [ « Back to Ticket ]`.
+  - `ed`: `TextInputProvider` dialog updating resolution content via the technician's `authtoken`.
+  - `rv` / `rvc`: Transitions ticket status to `flows.resolution.transition_status` (defaulting to synced `internal_name == "Resolved"` when empty), gated by confirmation if `flows.resolution.confirm_resolve == true`.
+
+### 8.4 Create Ticket (`ListRouteCreateTicket = "new"`)
+- Implements `ListActionProvider` exposing `add_ticket` (`+ New Ticket`) into Zone 3 of `ScreenTicketList` (`c:new:<filter>:<page>`), driving a `TextInputProvider` wizard for creating a new request under the technician's `authtoken`.
+
+---
+
+## 9. Deployment & Environment Variables
 
 | Variable | Required | Default | Description |
 | :--- | :---: | :--- | :--- |
 | `TELEGRAM_BOT_TOKEN` | Yes | — | Telegram Bot API token from `@BotFather` |
-| `SDP_BASE_URL` | Yes | — | SupportCenter Plus base URL (e.g., `https://support.company.local`) |
-| `SDP_SERVICE_TOKEN` | Yes | — | Service `authtoken` used **only** for `Technicians.FindByField` identity lookup |
-| `SDP_TELEGRAM_FIELD` | Yes | — | Additional field key on Technician in SupportCenter storing Telegram User ID |
-| `TOKEN_ENCRYPTION_KEY` | Yes | — | 32-byte hex/base64 key for AES-256-GCM token encryption |
-| `DB_PATH` | No | `./data/bot.db` | Path to SQLite database file |
-| `REQUESTS_PER_PAGE` | No | `8` | Number of request buttons per page |
-| `BOT_MODE` | No | `polling` | Update mode: `polling` (default) or `webhook` |
-| `WEBHOOK_URL` | If webhook | — | Public HTTPS URL for Telegram webhook |
-| `WEBHOOK_LISTEN_ADDR` | No | `:8443` | HTTP listen address for webhook server |
-| `WEBHOOK_SECRET` | No | — | Optional `X-Telegram-Bot-Api-Secret-Token` |
-| `SDP_INSECURE_TLS` | No | `false` | Optional flag for on-prem self-signed certificates |
-| `LOG_LEVEL` | No | `info` | Structured logging level (`slog`: `debug`, `info`, `warn`, `error`) |
+| `SDP_BASE_URL` | Yes | — | SupportCenter / ServiceDesk Plus base URL |
+| `SDP_SERVICE_TOKEN` | Yes | — | Service `authtoken` used **only** for identity lookup & metadata sync |
+| `SDP_TELEGRAM_FIELD` | Yes | — | Technician UDF key storing the user's Telegram ID |
+| `TOKEN_ENCRYPTION_KEY` | Yes | — | 32-byte key (raw, 64-char hex, or base64) for AES-256-GCM |
+| `DB_PATH` | No | `./data/bot.db` | SQLite database path (`/app/data/bot.db` in Docker) |
+| `CONFIG_PATH` | No | `./config.json` | Instance workflow & UI config path (`/app/config.json` in Docker) |
+| `REQUESTS_PER_PAGE` | No | `8` | Page size (`1–50`) for tickets, tasks, and pickers |
+| `BOT_MODE` | No | `polling` | `polling` or `webhook` |
+| `WEBHOOK_URL` | If webhook | — | Public HTTPS webhook URL registered with Telegram |
+| `WEBHOOK_LISTEN_ADDR` | No | `:8443` | Local listen address in `webhook` mode |
+| `WEBHOOK_SECRET` | No | — | Optional Telegram webhook secret token |
+| `SDP_INSECURE_TLS` | No | `false` | Skip TLS certificate verification for self-signed on-prem certs |
+| `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
 
----
-
-## 8. Future Roadmap (v2+)
-Designed to plug cleanly into the v1 architecture:
-- **Pluggable Detail Sub-Dialogs**: `Tasks`, `Notes & Conversations`, `Time Entries`, `Resolution`.
-- **Image Handling**: Download inline/attached images via technician `authtoken` and send as Telegram media groups.
-- **Write Actions**: Assign to me, change status/priority, add public reply or private note.
-- **Proactive Notifications**: SupportCenter webhooks or polling for newly assigned tickets and SLA warnings.
+### Docker Customization
+The default [config.json](file:///home/sg/go-projects/bot-go/config.json) is baked into `/app/config.json` inside the container image. To customize layouts, flows, features, or template fields for a specific instance without rebuilding the image, create `./config.json` on the host and uncomment `- ./config.json:/app/config.json:ro` in [docker-compose.yml](file:///home/sg/go-projects/bot-go/docker-compose.yml).

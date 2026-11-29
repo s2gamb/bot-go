@@ -8,8 +8,11 @@ services:
       - .env
     environment:
       DB_PATH: /app/data/bot.db
+      CONFIG_PATH: /app/config.json
     volumes:
       - bot_data:/app/data
+      # Uncomment below (only when ./config.json exists on the host) to override the image-baked config:
+      # - ./config.json:/app/config.json:ro
     logging:
       driver: json-file
       options:

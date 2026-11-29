@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	stdhtml "html"
+	"strings"
 
 	tgbot "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/s2gamb/bot-go/internal/config"
 	"github.com/s2gamb/bot-go/internal/format"
 	"github.com/s2gamb/bot-go/internal/sdp"
 )
@@ -21,7 +23,7 @@ func (r *Router) handleStartCommand(ctx context.Context, b *tgbot.Bot, update *m
 	}
 	r.dialogs.Clear(sess.Record.TelegramUserID)
 
-	r.renderList(ctx, b, update.Message.Chat.ID, 0, sess, sdp.FilterMyOpen, 1)
+	r.renderList(ctx, b, update.Message.Chat.ID, 0, sess, r.uiConfig().DefaultFilter(), 1, 0)
 }
 
 func (r *Router) handleListCallback(ctx context.Context, b *tgbot.Bot, update *models.Update) {
@@ -34,7 +36,7 @@ func (r *Router) handleListCallback(ctx context.Context, b *tgbot.Bot, update *m
 	}
 	r.dialogs.Clear(sess.Record.TelegramUserID)
 
-	filter, page, valid := DecodeListCallback(update.CallbackQuery.Data)
+	filter, page, returnPage, valid := DecodeListCallbackWithReturn(update.CallbackQuery.Data)
 	if !valid {
 		_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 			CallbackQueryID: update.CallbackQuery.ID,
@@ -42,6 +44,8 @@ func (r *Router) handleListCallback(ctx context.Context, b *tgbot.Bot, update *m
 		})
 		return
 	}
+
+	filter = r.uiConfig().NormalizeFilter(filter)
 
 	chatID, messageID, msgOK := extractCallbackChatAndMessageID(update.CallbackQuery.Message)
 	if !msgOK {
@@ -52,7 +56,7 @@ func (r *Router) handleListCallback(ctx context.Context, b *tgbot.Bot, update *m
 		CallbackQueryID: update.CallbackQuery.ID,
 	})
 
-	r.renderList(ctx, b, chatID, messageID, sess, filter, page)
+	r.renderList(ctx, b, chatID, messageID, sess, filter, page, returnPage)
 }
 
 func (r *Router) handleFilterPickerCallback(ctx context.Context, b *tgbot.Bot, update *models.Update) {
@@ -70,6 +74,9 @@ func (r *Router) handleFilterPickerCallback(ctx context.Context, b *tgbot.Bot, u
 		return
 	}
 
+	ui := r.uiConfig()
+	currentFilter = ui.NormalizeFilter(currentFilter)
+
 	chatID, messageID, msgOK := extractCallbackChatAndMessageID(update.CallbackQuery.Message)
 	if !msgOK {
 		return
@@ -80,8 +87,8 @@ func (r *Router) handleFilterPickerCallback(ctx context.Context, b *tgbot.Bot, u
 	})
 
 	var rows [][]models.InlineKeyboardButton
-	for _, f := range sdp.AllFilters() {
-		label := f.Label()
+	for _, f := range ui.AllowedFilters() {
+		label := ui.FilterLabel(f)
 		if f == currentFilter {
 			label = "✓ " + label
 		}
@@ -95,19 +102,13 @@ func (r *Router) handleFilterPickerCallback(ctx context.Context, b *tgbot.Bot, u
 
 	rows = append(rows, []models.InlineKeyboardButton{
 		{
-			Text:         "« Cancel",
+			Text:         ui.Label("", config.LabelKeyCancel, "« Cancel"),
 			CallbackData: EncodeListCallback(currentFilter, page),
 		},
 	})
 
-	text := fmt.Sprintf("🔍 <b>Select Ticket Filter</b>\n\nCurrent filter: <b>%s</b>", stdhtml.EscapeString(currentFilter.Label()))
-	_, _ = b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
-		ChatID:      chatID,
-		MessageID:   messageID,
-		ParseMode:   models.ParseModeHTML,
-		Text:        text,
-		ReplyMarkup: &models.InlineKeyboardMarkup{InlineKeyboard: rows},
-	})
+	text := fmt.Sprintf("🔍 <b>Select Ticket Filter</b>\n\nCurrent filter: <b>%s</b>", stdhtml.EscapeString(ui.FilterLabel(currentFilter)))
+	EditOrSendMessage(ctx, b, chatID, messageID, text, &models.InlineKeyboardMarkup{InlineKeyboard: rows})
 }
 
 func (r *Router) renderList(
@@ -118,7 +119,11 @@ func (r *Router) renderList(
 	sess *authSession,
 	filter sdp.FilterKind,
 	page int,
+	returnPage int,
 ) {
+	ui := r.uiConfig()
+	filter = ui.NormalizeFilter(filter)
+
 	var groupIDs []string
 	if filter == sdp.FilterMyGroups {
 		var err error
@@ -139,61 +144,71 @@ func (r *Router) renderList(
 
 	var rows [][]models.InlineKeyboardButton
 
-	// 1. Upper row: Filter Picker button
-	rows = append(rows, []models.InlineKeyboardButton{
-		{
-			Text:         fmt.Sprintf("🔍 Filter: %s ▾", filter.Label()),
-			CallbackData: EncodeFilterPickerCallback(filter, page),
-		},
-	})
-
-	// 2. Middle rows: 1 inline button per request
+	// Zone 1: Content rows (1 inline button per request)
+	f := r.formatter()
 	for _, req := range resp.Requests {
 		rows = append(rows, []models.InlineKeyboardButton{
 			{
-				Text:         format.FormatButtonLabel(req),
+				Text:         f.TicketButtonLabel(req),
 				CallbackData: EncodeDetailCallback(req.ID, filter, page),
 			},
 		})
 	}
 
-	// 3. Bottom row: Simple paginator
-	var paginator []models.InlineKeyboardButton
-	if page > 1 {
-		paginator = append(paginator, models.InlineKeyboardButton{
-			Text:         "« Prev",
-			CallbackData: EncodeListCallback(filter, page-1),
+	// Zone 2: Standardized paginator row (shown only when multiple pages exist)
+	if navRow := BuildPaginatorRowWithReturn(page, returnPage, resp.ListInfo.HasMoreRows, false, func(next int) string {
+		return EncodeListCallback(filter, next)
+	}, func(fromPage int) string {
+		return EncodeListCallbackWithReturn(filter, 1, fromPage)
+	}); len(navRow) > 0 {
+		rows = append(rows, navRow)
+	}
+
+	// Zone 3: Configurable Ticket List action grid (e.g., ["add_ticket"] when a ListActionProvider is registered)
+	if len(r.listActionOrder) > 0 {
+		lbc := ListButtonContext{
+			Tech:   sess.Record,
+			Filter: filter,
+			Page:   page,
+		}
+		listCatalog := make(map[string]ButtonResolver)
+		for _, lp := range r.listActionOrder {
+			if lp == nil || !r.isListModuleEnabled(lp.ID()) {
+				continue
+			}
+			for key, btn := range lp.ListButtons(lbc) {
+				btnCopy := btn
+				listCatalog[key] = func() *models.InlineKeyboardButton {
+					return &btnCopy
+				}
+			}
+		}
+		rows = append(rows, BuildActionGrid(ui, config.ScreenTicketList, ui.ScreenGrid(config.ScreenTicketList), listCatalog)...)
+	}
+
+	// Zone 4: Standardized bottom navigation/control footer ([ Filter: <Name> ▾ ] [ Refresh • ])
+	var footerRow []models.InlineKeyboardButton
+	if len(ui.AllowedFilters()) > 1 {
+		filterName := ui.FilterLabel(filter)
+		filterText := fmt.Sprintf("Filter: %s ▾", filterName)
+		if custom := ui.Label(config.ScreenTicketList, config.LabelKeyFilter, ""); custom != "" {
+			if strings.Contains(custom, "%s") {
+				filterText = fmt.Sprintf(custom, filterName)
+			} else {
+				filterText = fmt.Sprintf("%s: %s ▾", custom, filterName)
+			}
+		}
+		footerRow = append(footerRow, models.InlineKeyboardButton{
+			Text:         filterText,
+			CallbackData: EncodeFilterPickerCallback(filter, page),
 		})
 	}
-	paginator = append(paginator, models.InlineKeyboardButton{
-		Text:         fmt.Sprintf("Page %d", page),
-		CallbackData: CallbackNoop,
+	footerRow = append(footerRow, models.InlineKeyboardButton{
+		Text:         ui.Label(config.ScreenTicketList, config.LabelKeyRefresh, "Refresh •"),
+		CallbackData: EncodeListCallback(filter, page),
 	})
-	if resp.ListInfo.HasMoreRows {
-		paginator = append(paginator, models.InlineKeyboardButton{
-			Text:         "Next »",
-			CallbackData: EncodeListCallback(filter, page+1),
-		})
-	}
-	rows = append(rows, paginator)
+	rows = append(rows, footerRow)
 
-	text := format.FormatListHeader(filter.Label(), page, len(resp.Requests))
-	markup := &models.InlineKeyboardMarkup{InlineKeyboard: rows}
-
-	if editMessageID > 0 {
-		_, _ = b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
-			ChatID:      chatID,
-			MessageID:   editMessageID,
-			ParseMode:   models.ParseModeHTML,
-			Text:        text,
-			ReplyMarkup: markup,
-		})
-	} else {
-		_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{
-			ChatID:      chatID,
-			ParseMode:   models.ParseModeHTML,
-			Text:        text,
-			ReplyMarkup: markup,
-		})
-	}
+	text := format.FormatListHeader(ui.FilterLabel(filter), page, len(resp.Requests))
+	EditOrSendMessage(ctx, b, chatID, editMessageID, text, &models.InlineKeyboardMarkup{InlineKeyboard: rows})
 }

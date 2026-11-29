@@ -7,6 +7,8 @@ import (
 
 	tgbot "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/s2gamb/bot-go/internal/config"
+	"github.com/s2gamb/bot-go/internal/format"
 	"github.com/s2gamb/bot-go/internal/sdp"
 	"github.com/s2gamb/bot-go/internal/store"
 )
@@ -27,9 +29,13 @@ type Router struct {
 	dialogs         *DialogManager
 	actionProviders map[string]DetailActionProvider
 	actionOrder     []DetailActionProvider
+	listProviders   map[string]ListActionProvider
+	listActionOrder []ListActionProvider
+	templateFields  map[string][]format.TemplateField
+	ui              *config.UIConfig
 }
 
-// NewRouter creates a new Router and registers all handlers onto the provided *tgbot.Bot.
+// NewRouter creates a new Router with optional DetailActionProviders.
 func NewRouter(
 	st *store.TechnicianStore,
 	sdpSvc *sdp.Service,
@@ -52,6 +58,8 @@ func NewRouter(
 		dialogs:         NewDialogManager(defaultDialogTTL),
 		actionProviders: make(map[string]DetailActionProvider, len(providers)),
 		actionOrder:     providers,
+		listProviders:   make(map[string]ListActionProvider),
+		ui:              config.DefaultUIConfig(),
 	}
 	for _, p := range providers {
 		if p != nil && p.ID() != "" {
@@ -59,6 +67,58 @@ func NewRouter(
 		}
 	}
 	return r
+}
+
+// RegisterListActionProviders registers one or more root Ticket List action providers (e.g., v2 Create Ticket).
+func (r *Router) RegisterListActionProviders(providers ...ListActionProvider) {
+	for _, p := range providers {
+		if p == nil || p.ID() == "" {
+			continue
+		}
+		if _, exists := r.listProviders[p.ID()]; !exists {
+			r.listActionOrder = append(r.listActionOrder, p)
+		}
+		r.listProviders[p.ID()] = p
+	}
+}
+
+// SetTemplateFields configures extra fields to display on the ticket detail view per SDP template ID.
+func (r *Router) SetTemplateFields(fields map[string][]format.TemplateField) {
+	r.templateFields = fields
+}
+
+// SetUIConfig configures features, flows, layouts, and label overrides from config.json.
+func (r *Router) SetUIConfig(ui *config.UIConfig) {
+	if ui == nil {
+		r.ui = config.DefaultUIConfig()
+		return
+	}
+	r.ui = ui
+}
+
+func (r *Router) uiConfig() *config.UIConfig {
+	if r == nil || r.ui == nil {
+		return config.DefaultUIConfig()
+	}
+	return r.ui
+}
+
+func (r *Router) formatter() *format.Formatter {
+	return format.NewFormatter(r.sdp.Statuses(), r.templateFields)
+}
+
+func (r *Router) findTextInputProvider(actionID string) (TextInputProvider, bool) {
+	if p, exists := r.actionProviders[actionID]; exists && r.isDetailModuleEnabled(actionID) {
+		if tip, ok := p.(TextInputProvider); ok {
+			return tip, true
+		}
+	}
+	if lp, exists := r.listProviders[actionID]; exists && r.isListModuleEnabled(actionID) {
+		if tip, ok := lp.(TextInputProvider); ok {
+			return tip, true
+		}
+	}
+	return nil, false
 }
 
 // Register binds all command and callback handlers on b.
@@ -75,6 +135,7 @@ func (r *Router) Register(b *tgbot.Bot) {
 	// Callback queries
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, CallbackNoop, tgbot.MatchTypeExact, r.dmOnly(r.handleNoopCallback))
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixList, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleListCallback)))
+	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixListAction, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleListActionCallback)))
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixFilterPicker, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleFilterPickerCallback)))
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixDetail, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleDetailCallback)))
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixDetailAction, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleDetailActionCallback)))
@@ -98,12 +159,7 @@ func (r *Router) DefaultHandler(ctx context.Context, b *tgbot.Bot, update *model
 		if !ok {
 			return
 		}
-		provider, exists := r.actionProviders[dlg.ActionID]
-		if !exists {
-			r.dialogs.Clear(userID)
-			return
-		}
-		tip, ok := provider.(TextInputProvider)
+		tip, ok := r.findTextInputProvider(dlg.ActionID)
 		if !ok {
 			r.dialogs.Clear(userID)
 			return
@@ -166,22 +222,20 @@ func (r *Router) handleCancelCommand(ctx context.Context, b *tgbot.Bot, update *
 		MessageID: update.Message.ID,
 	})
 
-	if provider, exists := r.actionProviders[dlg.ActionID]; exists {
-		if tip, ok := provider.(TextInputProvider); ok {
-			tc := &TextContext{
-				Bot:     b,
-				Message: update.Message,
-				Tech:    sess.Record,
-				Token:   sess.Token,
-				Dialog:  dlg,
-				Dialogs: r.dialogs,
-				HandleSDPErr: func(errCtx context.Context, sdpErr error) {
-					r.handleSDPError(errCtx, b, dlg.ChatID, dlg.EditMessageID, userID, sdpErr)
-				},
-			}
-			tip.HandleCancel(ctx, tc)
-			return
+	if tip, ok := r.findTextInputProvider(dlg.ActionID); ok {
+		tc := &TextContext{
+			Bot:     b,
+			Message: update.Message,
+			Tech:    sess.Record,
+			Token:   sess.Token,
+			Dialog:  dlg,
+			Dialogs: r.dialogs,
+			HandleSDPErr: func(errCtx context.Context, sdpErr error) {
+				r.handleSDPError(errCtx, b, dlg.ChatID, dlg.EditMessageID, userID, sdpErr)
+			},
 		}
+		tip.HandleCancel(ctx, tc)
+		return
 	}
 
 	_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{

@@ -13,22 +13,68 @@ import (
 )
 
 const (
-	maxButtonLabelRunes = 78
+	maxButtonLabelRunes = 128
+	maxExtraFieldRunes  = 400
+	maxMetaRunes        = 3600
 	maxDetailDescRunes  = 2600
 	telegramMaxRunes    = 4096
 )
 
-// FormatButtonLabel produces a concise single-line label for a ticket inline button.
-func FormatButtonLabel(req sdp.DefaultRequest) string {
+// TemplateField defines a template-specific request field to render on the ticket detail view.
+type TemplateField struct {
+	Field string
+	Label string
+}
+
+// Formatter renders tickets and tasks using configured instance statuses and template field mappings.
+type Formatter struct {
+	statuses       *botsdp.StatusRegistry
+	templateFields map[string][]TemplateField
+}
+
+// NewFormatter creates a Formatter backed by the given StatusRegistry and per-template extra field definitions.
+func NewFormatter(statuses *botsdp.StatusRegistry, templateFields map[string][]TemplateField) *Formatter {
+	return &Formatter{
+		statuses:       statuses,
+		templateFields: templateFields,
+	}
+}
+
+// TicketStatusEmoji returns the configured emoji for a ticket status name.
+func (f *Formatter) TicketStatusEmoji(statusName string) string {
+	if f == nil {
+		return botsdp.DefaultStatusEmoji
+	}
+	return f.statuses.TicketEmoji(statusName)
+}
+
+// TaskStatusEmoji returns the configured emoji for a task status name.
+func (f *Formatter) TaskStatusEmoji(statusName string) string {
+	if f == nil {
+		return botsdp.DefaultStatusEmoji
+	}
+	return f.statuses.TaskEmoji(statusName)
+}
+
+// TicketButtonLabel produces a concise single-line label for a ticket inline button.
+func (f *Formatter) TicketButtonLabel(req sdp.DefaultRequest) string {
 	subject := strings.TrimSpace(req.Subject)
 	if subject == "" {
 		subject = "(no subject)"
 	}
-	// Collapse any whitespace/newlines in subject
 	subject = strings.Join(strings.Fields(subject), " ")
 
-	emoji := statusEmoji(req.Status)
-	prefix := fmt.Sprintf("#%s %s ", req.ID, emoji)
+	var statusName string
+	if req.Status != nil {
+		statusName = req.Status.Name
+	}
+	emoji := f.TicketStatusEmoji(statusName)
+	var prefix string
+	if emoji != "" {
+		prefix = fmt.Sprintf("#%s %s ", req.ID, emoji)
+	} else {
+		prefix = fmt.Sprintf("#%s ", req.ID)
+	}
 
 	full := prefix + subject
 	runeLen := utf8.RuneCountInString(full)
@@ -43,6 +89,21 @@ func FormatButtonLabel(req sdp.DefaultRequest) string {
 	return string(runes[:maxButtonLabelRunes-1]) + "…"
 }
 
+// TicketDetail renders a single ticket's metadata, template-specific fields (if configured),
+// and sanitized description in Telegram HTML.
+func (f *Formatter) TicketDetail(req *sdp.DefaultRequest, webURL string) string {
+	var extraFields []TemplateField
+	if f != nil && req != nil && req.Template != nil && len(f.templateFields) > 0 {
+		extraFields = f.templateFields[strings.TrimSpace(req.Template.ID)]
+	}
+	return FormatTicketDetail(req, webURL, extraFields...)
+}
+
+// FormatButtonLabel produces a single-line ticket button label with default status emoji fallback.
+func FormatButtonLabel(req sdp.DefaultRequest) string {
+	return (*Formatter)(nil).TicketButtonLabel(req)
+}
+
 // FormatListHeader builds the Telegram HTML message text for the ticket list screen.
 func FormatListHeader(filterLabel string, page int, count int) string {
 	var b strings.Builder
@@ -55,8 +116,8 @@ func FormatListHeader(filterLabel string, page int, count int) string {
 	return b.String()
 }
 
-// FormatTicketDetail renders a single ticket's metadata and sanitized description in Telegram HTML.
-func FormatTicketDetail(req *sdp.DefaultRequest, webURL string) string {
+// FormatTicketDetail renders a single ticket's metadata, optional extra fields, and sanitized description in Telegram HTML.
+func FormatTicketDetail(req *sdp.DefaultRequest, webURL string, extraFields ...TemplateField) string {
 	if req == nil {
 		return "<i>Ticket data unavailable.</i>"
 	}
@@ -90,30 +151,56 @@ func FormatTicketDetail(req *sdp.DefaultRequest, webURL string) string {
 	if req.DueByTime != nil {
 		writeField(&meta, "Due By", formatSDPTime(req.DueByTime))
 	}
+	for _, ef := range extraFields {
+		val := extractRequestField(req, ef.Field)
+		if val == "" {
+			continue
+		}
+		if utf8.RuneCountInString(val) > maxExtraFieldRunes {
+			runes := []rune(val)
+			val = string(runes[:maxExtraFieldRunes-1]) + "…"
+		}
+		label := strings.TrimSpace(ef.Label)
+		if label == "" {
+			label = strings.TrimSpace(ef.Field)
+		}
+		if utf8.RuneCountInString(meta.String())+utf8.RuneCountInString(label)+utf8.RuneCountInString(val)+16 > maxMetaRunes {
+			break
+		}
+		writeField(&meta, label, val)
+	}
 
 	meta.WriteString("\n<b>Description:</b>\n")
+	metaStr := meta.String()
+
+	var rawDescHTML string
+	if req.Description != nil && strings.TrimSpace(*req.Description) != "" {
+		rawDescHTML = *req.Description
+	} else if strings.TrimSpace(req.ShortDescription) != "" {
+		rawDescHTML = req.ShortDescription
+	}
+
+	descBudget := min(maxDetailDescRunes, telegramMaxRunes-utf8.RuneCountInString(metaStr)-32)
+	if descBudget < 64 {
+		descBudget = 64
+	}
 
 	var desc string
-	if req.Description != nil && strings.TrimSpace(*req.Description) != "" {
-		desc = SanitizeAndTruncateHTML(*req.Description, maxDetailDescRunes)
-	} else if strings.TrimSpace(req.ShortDescription) != "" {
-		desc = SanitizeAndTruncateHTML(req.ShortDescription, maxDetailDescRunes)
+	if rawDescHTML != "" {
+		desc = SanitizeAndTruncateHTML(rawDescHTML, descBudget)
 	}
 	if desc == "" {
 		desc = "<i>No description provided.</i>"
 	}
 
-	result := meta.String() + desc
-	if utf8.RuneCountInString(result) > telegramMaxRunes {
-		// Fallback safety net if metadata was unusually long
-		budget := maxDetailDescRunes - (utf8.RuneCountInString(result) - telegramMaxRunes) - 100
-		if budget < 200 {
-			budget = 200
+	result := metaStr + desc
+	if utf8.RuneCountInString(result) > telegramMaxRunes && rawDescHTML != "" {
+		tighter := descBudget - (utf8.RuneCountInString(result) - telegramMaxRunes) - 32
+		if tighter < 64 {
+			tighter = 64
 		}
-		if req.Description != nil {
-			desc = SanitizeAndTruncateHTML(*req.Description, budget)
-		}
-		result = meta.String() + desc
+		desc = SanitizeAndTruncateHTML(rawDescHTML, tighter)
+		result = metaStr + desc
 	}
 
 	return result
@@ -132,47 +219,6 @@ func formatStatus(req *sdp.DefaultRequest) string {
 		return status + " (Overdue 🔥)"
 	}
 	return status
-}
-
-// StatusEmoji returns the display emoji for a SupportCenter Plus status name.
-func StatusEmoji(statusName string) string {
-	return statusEmoji(&sdp.StatusRef{Ref: sdp.Ref{Name: statusName}})
-}
-
-func statusEmoji(s *sdp.StatusRef) string {
-	if s == nil {
-		return "⚪"
-	}
-	name := strings.TrimSpace(s.Name)
-	lower := strings.ToLower(name)
-	switch {
-	case strings.EqualFold(name, botsdp.StatusOpen), lower == "open", lower == "new":
-		return "🟢"
-	case strings.EqualFold(name, botsdp.StatusAssigned), lower == "assigned":
-		return "🔵"
-	case strings.EqualFold(name, botsdp.StatusInProgress), lower == "in progress", lower == "working":
-		return "🔧"
-	case strings.EqualFold(name, botsdp.StatusTesting), lower == "testing":
-		return "🧪"
-	case strings.EqualFold(name, botsdp.StatusScheduled), lower == "scheduled", lower == "planned":
-		return "📅"
-	case strings.EqualFold(name, botsdp.StatusOnHold), strings.Contains(lower, "hold"):
-		return "🟡"
-	case strings.EqualFold(name, botsdp.StatusWaitingInfo), strings.Contains(lower, "waiting"), strings.Contains(lower, "pending"):
-		return "⏳"
-	case strings.EqualFold(name, botsdp.StatusPendingApproval), strings.Contains(lower, "approval"):
-		return "📝"
-	case strings.EqualFold(name, botsdp.StatusDeveloperRequest), strings.Contains(lower, "developer"):
-		return "💻"
-	case strings.EqualFold(name, botsdp.StatusResolved), strings.EqualFold(name, botsdp.StatusCompleted), lower == "resolved", lower == "completed":
-		return "✅"
-	case strings.EqualFold(name, botsdp.StatusClosed), lower == "closed":
-		return "⚫"
-	case strings.EqualFold(name, botsdp.StatusCancelled), lower == "cancelled", lower == "canceled", lower == "rejected":
-		return "❌"
-	default:
-		return "⚪"
-	}
 }
 
 func getStatusRef(s *sdp.StatusRef) *sdp.Ref {
@@ -201,8 +247,15 @@ func formatUserRef(u *sdp.UserRef, fallback string) string {
 }
 
 func formatSDPTime(t *sdp.SDPTime) string {
+	if s := formatOptionalSDPTime(t); s != "" {
+		return s
+	}
+	return "—"
+}
+
+func formatOptionalSDPTime(t *sdp.SDPTime) string {
 	if t == nil {
-		return "—"
+		return ""
 	}
 	if strings.TrimSpace(t.DisplayValue) != "" {
 		return strings.TrimSpace(t.DisplayValue)
@@ -210,5 +263,98 @@ func formatSDPTime(t *sdp.SDPTime) string {
 	if ms, err := strconv.ParseInt(strings.TrimSpace(t.Value), 10, 64); err == nil && ms > 0 {
 		return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04 UTC")
 	}
-	return "—"
+	return ""
+}
+
+func extractRequestField(req *sdp.DefaultRequest, field string) string {
+	field = strings.TrimSpace(field)
+	if req == nil || field == "" {
+		return ""
+	}
+	if req.UDFFields != nil {
+		if val, ok := req.UDFFields[field]; ok {
+			return formatDynamicValue(val)
+		}
+	}
+
+	switch strings.ToLower(field) {
+	case "template":
+		if req.Template != nil {
+			return strings.TrimSpace(req.Template.Name)
+		}
+	case "category":
+		return formatRef(req.Category, "")
+	case "subcategory":
+		return formatRef(req.Subcategory, "")
+	case "item":
+		return formatRef(req.Item, "")
+	case "site":
+		return formatRef(req.Site, "")
+	case "department":
+		if req.Department != nil {
+			return strings.TrimSpace(req.Department.Name)
+		}
+	case "maintenance":
+		return formatRef(req.Maintenance, "")
+	case "scheduled_start_time":
+		return formatOptionalSDPTime(req.ScheduledStartTime)
+	case "scheduled_end_time":
+		return formatOptionalSDPTime(req.ScheduledEndTime)
+	case "assigned_time":
+		return formatOptionalSDPTime(req.AssignedTime)
+	case "last_updated_time":
+		return formatOptionalSDPTime(req.LastUpdatedTime)
+	case "tags":
+		return strings.Join(req.Tags, ", ")
+	}
+	return ""
+}
+
+func formatDynamicValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch val := v.(type) {
+	case string:
+		return strings.TrimSpace(val)
+	case bool:
+		if val {
+			return "Yes"
+		}
+		return "No"
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(val)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case map[string]any:
+		if dv, ok := val["display_value"].(string); ok && strings.TrimSpace(dv) != "" {
+			return strings.TrimSpace(dv)
+		}
+		if name, ok := val["name"].(string); ok && strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name)
+		}
+		if raw, ok := val["value"]; ok {
+			if _, hasDV := val["display_value"]; hasDV {
+				if rawStr, ok := raw.(string); ok {
+					if ms, err := strconv.ParseInt(strings.TrimSpace(rawStr), 10, 64); err == nil && ms > 0 {
+						return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04 UTC")
+					}
+				}
+			}
+			return formatDynamicValue(raw)
+		}
+		return ""
+	case []any:
+		parts := make([]string, 0, len(val))
+		for _, item := range val {
+			if s := formatDynamicValue(item); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ", ")
+	default:
+		return strings.TrimSpace(fmt.Sprint(val))
+	}
 }
