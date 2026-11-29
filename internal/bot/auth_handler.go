@@ -102,6 +102,7 @@ func (r *Router) handleAuthCommand(ctx context.Context, b *tgbot.Bot, update *mo
 		return
 	}
 
+	r.InvalidateUserListCache(userID)
 	r.logger.Info("technician authenticated", "telegram_user_id", userID, "sdp_tech_id", tech.ID, "name", techName)
 
 	_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{
@@ -132,6 +133,7 @@ func (r *Router) handleLogoutCommand(ctx context.Context, b *tgbot.Bot, update *
 	chatID := update.Message.Chat.ID
 	userID := update.Message.From.ID
 	r.dialogs.Clear(userID)
+	r.InvalidateUserListCache(userID)
 
 	err := r.store.Delete(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {

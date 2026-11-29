@@ -22,6 +22,7 @@ func (r *Router) handleStartCommand(ctx context.Context, b *tgbot.Bot, update *m
 		return
 	}
 	r.dialogs.Clear(sess.Record.TelegramUserID)
+	r.InvalidateUserListCache(sess.Record.TelegramUserID)
 
 	r.renderList(ctx, b, update.Message.Chat.ID, 0, sess, r.uiConfig().DefaultFilter(), 1, 0)
 }
@@ -36,7 +37,7 @@ func (r *Router) handleListCallback(ctx context.Context, b *tgbot.Bot, update *m
 	}
 	r.dialogs.Clear(sess.Record.TelegramUserID)
 
-	filter, page, returnPage, valid := DecodeListCallbackWithReturn(update.CallbackQuery.Data)
+	filter, page, returnPage, refresh, valid := DecodeListCallbackFull(update.CallbackQuery.Data)
 	if !valid {
 		_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 			CallbackQueryID: update.CallbackQuery.ID,
@@ -46,6 +47,9 @@ func (r *Router) handleListCallback(ctx context.Context, b *tgbot.Bot, update *m
 	}
 
 	filter = r.uiConfig().NormalizeFilter(filter)
+	if refresh && r.listCache != nil {
+		r.listCache.ClearFilter(sess.Record.TelegramUserID, filter)
+	}
 
 	chatID, messageID, msgOK := extractCallbackChatAndMessageID(update.CallbackQuery.Message)
 	if !msgOK {
@@ -121,42 +125,91 @@ func (r *Router) renderList(
 	page int,
 	returnPage int,
 ) {
+	if page < 1 {
+		page = 1
+	}
 	ui := r.uiConfig()
 	filter = ui.NormalizeFilter(filter)
 
-	var groupIDs []string
-	if filter == sdp.FilterMyGroups {
-		var err error
-		groupIDs, err = r.store.GetGroupIDsByTechnician(ctx, sess.Record.SDPTechnicianID)
-		if err != nil {
-			r.logger.Warn("failed to load technician groups from sqlite",
-				"sdp_technician_id", sess.Record.SDPTechnicianID,
-				"err", err,
-			)
+	ttl := ui.ListCacheTTL()
+	pagesPerBucket, bucketRowCount := EffectiveBucketPages(r.requestsPerPage, ui.ListBucketPages(), ttl)
+	bucketPage := (page-1)/pagesPerBucket + 1
+	slot := (page - 1) % pagesPerBucket
+
+	var (
+		pageItems []CachedTicket
+		hasMore   bool
+		cacheHit  bool
+	)
+
+	if ttl > 0 && r.listCache != nil {
+		if cached, ok := r.listCache.Get(sess.Record.TelegramUserID, filter, bucketPage, bucketRowCount); ok {
+			pageItems, hasMore = SliceBucketPage(cached, slot, r.requestsPerPage)
+			cacheHit = true
 		}
 	}
 
-	resp, err := r.sdp.ListRequests(ctx, sess.Token, filter, sess.Record.SDPTechnicianID, groupIDs, page, r.requestsPerPage)
-	if err != nil {
-		r.handleSDPError(ctx, b, chatID, editMessageID, sess.Record.TelegramUserID, err)
-		return
+	if !cacheHit {
+		var groupIDs []string
+		if filter == sdp.FilterMyGroups {
+			var err error
+			groupIDs, err = r.store.GetGroupIDsByTechnician(ctx, sess.Record.SDPTechnicianID)
+			if err != nil {
+				r.logger.Warn("failed to load technician groups from sqlite",
+					"sdp_technician_id", sess.Record.SDPTechnicianID,
+					"err", err,
+				)
+			}
+		}
+
+		resp, err := r.sdp.ListRequests(ctx, sess.Token, filter, sess.Record.SDPTechnicianID, groupIDs, bucketPage, bucketRowCount)
+		if err != nil {
+			r.handleSDPError(ctx, b, chatID, editMessageID, sess.Record.TelegramUserID, err)
+			return
+		}
+
+		items := ToCachedTickets(resp.Requests)
+		truncatedBucket := pagesPerBucket > 1 && resp.ListInfo.HasMoreRows && len(items) < bucketRowCount
+		if !truncatedBucket {
+			bucket := TicketBucket{
+				Items:          items,
+				BucketRowCount: bucketRowCount,
+				HasMoreRows:    resp.ListInfo.HasMoreRows,
+			}
+			if ttl > 0 && r.listCache != nil {
+				r.listCache.Put(sess.Record.TelegramUserID, filter, bucketPage, bucket, ttl)
+			}
+			pageItems, hasMore = SliceBucketPage(&bucket, slot, r.requestsPerPage)
+		} else if page == 1 {
+			end := min(r.requestsPerPage, len(items))
+			pageItems = items[:end]
+			hasMore = (end < len(items)) || resp.ListInfo.HasMoreRows
+		} else {
+			exactResp, err := r.sdp.ListRequests(ctx, sess.Token, filter, sess.Record.SDPTechnicianID, groupIDs, page, r.requestsPerPage)
+			if err != nil {
+				r.handleSDPError(ctx, b, chatID, editMessageID, sess.Record.TelegramUserID, err)
+				return
+			}
+			pageItems = ToCachedTickets(exactResp.Requests)
+			hasMore = exactResp.ListInfo.HasMoreRows
+		}
 	}
 
 	var rows [][]models.InlineKeyboardButton
 
 	// Zone 1: Content rows (1 inline button per request)
 	f := r.formatter()
-	for _, req := range resp.Requests {
+	for _, item := range pageItems {
 		rows = append(rows, []models.InlineKeyboardButton{
 			{
-				Text:         f.TicketButtonLabel(req),
-				CallbackData: EncodeDetailCallback(req.ID, filter, page),
+				Text:         f.TicketSummaryButtonLabel(item.ID, item.Subject, item.StatusName),
+				CallbackData: EncodeDetailCallback(item.ID, filter, page),
 			},
 		})
 	}
 
 	// Zone 2: Standardized paginator row (shown only when multiple pages exist)
-	if navRow := BuildPaginatorRowWithReturn(page, returnPage, resp.ListInfo.HasMoreRows, false, func(next int) string {
+	if navRow := BuildPaginatorRowWithReturn(page, returnPage, hasMore, false, func(next int) string {
 		return EncodeListCallback(filter, next)
 	}, func(fromPage int) string {
 		return EncodeListCallbackWithReturn(filter, 1, fromPage)
@@ -205,10 +258,10 @@ func (r *Router) renderList(
 	}
 	footerRow = append(footerRow, models.InlineKeyboardButton{
 		Text:         ui.Label(config.ScreenTicketList, config.LabelKeyRefresh, "Refresh •"),
-		CallbackData: EncodeListCallback(filter, page),
+		CallbackData: EncodeListRefreshCallback(filter, page),
 	})
 	rows = append(rows, footerRow)
 
-	text := format.FormatListHeader(ui.FilterLabel(filter), page, len(resp.Requests))
+	text := format.FormatListHeader(ui.FilterLabel(filter), page, len(pageItems))
 	EditOrSendMessage(ctx, b, chatID, editMessageID, text, &models.InlineKeyboardMarkup{InlineKeyboard: rows})
 }

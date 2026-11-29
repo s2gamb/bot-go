@@ -15,12 +15,21 @@ const (
 	PrefixFilterPicker   = "fp:"
 	PrefixDetail         = "d:"
 	PrefixDetailAction   = "a:"
+	listRefreshSuffix    = "r"
 	maxCallbackDataBytes = 64
 )
 
 // EncodeListCallback builds callback_data for displaying a paginated request list.
 func EncodeListCallback(filter sdp.FilterKind, page int) string {
 	return EncodeListCallbackWithReturn(filter, page, 0)
+}
+
+// EncodeListRefreshCallback builds callback_data for explicitly refreshing a paginated request list ("l:<filter>:<page>:r").
+func EncodeListRefreshCallback(filter sdp.FilterKind, page int) string {
+	if page < 1 {
+		page = 1
+	}
+	return truncateCallback(fmt.Sprintf("%s%s:%d:%s", PrefixList, sdp.ParseFilterKind(string(filter)), page, listRefreshSuffix))
 }
 
 // EncodeListCallbackWithReturn builds callback_data for displaying a paginated request list
@@ -35,34 +44,50 @@ func EncodeListCallbackWithReturn(filter sdp.FilterKind, page, returnPage int) s
 	return truncateCallback(fmt.Sprintf("%s%s:%d", PrefixList, sdp.ParseFilterKind(string(filter)), page))
 }
 
-// DecodeListCallback parses "l:<filter>:<page>[:<returnPage>]".
+// DecodeListCallback parses "l:<filter>:<page>[:<returnPage>|r]".
 func DecodeListCallback(data string) (sdp.FilterKind, int, bool) {
-	filter, page, _, ok := DecodeListCallbackWithReturn(data)
+	filter, page, _, _, ok := DecodeListCallbackFull(data)
 	return filter, page, ok
 }
 
 // DecodeListCallbackWithReturn parses "l:<filter>:<page>[:<returnPage>]".
 func DecodeListCallbackWithReturn(data string) (sdp.FilterKind, int, int, bool) {
-	if !strings.HasPrefix(data, PrefixList) {
+	filter, page, returnPage, refresh, ok := DecodeListCallbackFull(data)
+	if !ok || refresh {
 		return "", 0, 0, false
+	}
+	return filter, page, returnPage, true
+}
+
+// DecodeListCallbackFull parses "l:<filter>:<page>[:<returnPage>|r]".
+func DecodeListCallbackFull(data string) (sdp.FilterKind, int, int, bool, bool) {
+	if !strings.HasPrefix(data, PrefixList) {
+		return "", 0, 0, false, false
 	}
 	parts := strings.Split(strings.TrimPrefix(data, PrefixList), ":")
 	if len(parts) != 2 && len(parts) != 3 {
-		return "", 0, 0, false
+		return "", 0, 0, false, false
 	}
 	page, err := strconv.Atoi(parts[1])
 	if err != nil || page < 1 {
-		return "", 0, 0, false
+		return "", 0, 0, false, false
 	}
-	var returnPage int
+	var (
+		returnPage int
+		refresh    bool
+	)
 	if len(parts) == 3 {
-		rp, err := strconv.Atoi(parts[2])
-		if err != nil || rp < 2 {
-			return "", 0, 0, false
+		if parts[2] == listRefreshSuffix {
+			refresh = true
+		} else {
+			rp, err := strconv.Atoi(parts[2])
+			if err != nil || rp < 2 {
+				return "", 0, 0, false, false
+			}
+			returnPage = rp
 		}
-		returnPage = rp
 	}
-	return sdp.ParseFilterKind(parts[0]), page, returnPage, true
+	return sdp.ParseFilterKind(parts[0]), page, returnPage, refresh, true
 }
 
 // EncodeFilterPickerCallback builds callback_data for opening the inline Filter Picker dialog.

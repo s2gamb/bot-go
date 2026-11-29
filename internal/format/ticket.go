@@ -58,22 +58,27 @@ func (f *Formatter) TaskStatusEmoji(statusName string) string {
 
 // TicketButtonLabel produces a concise single-line label for a ticket inline button.
 func (f *Formatter) TicketButtonLabel(req sdp.DefaultRequest) string {
-	subject := strings.TrimSpace(req.Subject)
+	var statusName string
+	if req.Status != nil {
+		statusName = req.Status.Name
+	}
+	return f.TicketSummaryButtonLabel(req.ID, req.Subject, statusName)
+}
+
+// TicketSummaryButtonLabel produces a concise single-line inline button label from slim ticket fields.
+func (f *Formatter) TicketSummaryButtonLabel(id, subject, statusName string) string {
+	subject = strings.TrimSpace(subject)
 	if subject == "" {
 		subject = "(no subject)"
 	}
 	subject = strings.Join(strings.Fields(subject), " ")
 
-	var statusName string
-	if req.Status != nil {
-		statusName = req.Status.Name
-	}
 	emoji := f.TicketStatusEmoji(statusName)
 	var prefix string
 	if emoji != "" {
-		prefix = fmt.Sprintf("#%s %s ", req.ID, emoji)
+		prefix = fmt.Sprintf("#%s %s ", id, emoji)
 	} else {
-		prefix = fmt.Sprintf("#%s ", req.ID)
+		prefix = fmt.Sprintf("#%s ", id)
 	}
 
 	full := prefix + subject

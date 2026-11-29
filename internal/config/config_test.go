@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/s2gamb/bot-go/internal/sdp"
 )
@@ -174,7 +175,9 @@ func TestUIConfig_FeaturesFlowsLayouts(t *testing.T) {
 		"features": {
 			"ticket_list": {
 				"filters": ["grp", "my"],
-				"default_filter": "grp"
+				"default_filter": "grp",
+				"bucket_pages": 6,
+				"cache_ttl_seconds": 45
 			},
 			"tasks": {
 				"delete": false
@@ -233,6 +236,22 @@ func TestUIConfig_FeaturesFlowsLayouts(t *testing.T) {
 	}
 	if got := ui.FilterLabel(sdp.FilterMyGroups); got != "Мои группы" {
 		t.Fatalf("expected custom filter label, got %q", got)
+	}
+	if ui.ListBucketPages() != 6 || ui.ListCacheTTL() != 45*time.Second {
+		t.Fatalf("expected bucket_pages=6 and cache_ttl_seconds=45s, got pages=%d ttl=%v", ui.ListBucketPages(), ui.ListCacheTTL())
+	}
+
+	defUI := DefaultUIConfig()
+	if defUI.ListBucketPages() != DefaultListBucketPages || defUI.ListCacheTTL() != DefaultListCacheTTLSeconds*time.Second {
+		t.Fatalf("unexpected default bucket cache settings: pages=%d ttl=%v", defUI.ListBucketPages(), defUI.ListCacheTTL())
+	}
+
+	disabledIC, err := ParseInstanceConfig([]byte(`{"features":{"ticket_list":{"cache_ttl_seconds":0}}}`))
+	if err != nil {
+		t.Fatalf("expected cache_ttl_seconds=0 to be valid: %v", err)
+	}
+	if disabledIC.UIConfig().ListCacheTTL() != 0 {
+		t.Fatalf("expected ListCacheTTL=0 when disabled, got %v", disabledIC.UIConfig().ListCacheTTL())
 	}
 }
 
@@ -373,6 +392,10 @@ func TestParseInstanceConfig_ValidationErrors(t *testing.T) {
 		{"unknown filter", `{"features":{"ticket_list":{"filters":["bogus"]}}}`},
 		{"duplicate filter", `{"features":{"ticket_list":{"filters":["my","my"]}}}`},
 		{"default filter not enabled", `{"features":{"ticket_list":{"filters":["my"],"default_filter":"un"}}}`},
+		{"bucket_pages zero", `{"features":{"ticket_list":{"bucket_pages":0}}}`},
+		{"bucket_pages too large", `{"features":{"ticket_list":{"bucket_pages":101}}}`},
+		{"negative cache_ttl_seconds", `{"features":{"ticket_list":{"cache_ttl_seconds":-1}}}`},
+		{"cache_ttl_seconds too large", `{"features":{"ticket_list":{"cache_ttl_seconds":3601}}}`},
 		{"invalid after_create flow", `{"flows":{"tasks":{"after_create":"nowhere"}}}`},
 		{"invalid note visibility", `{"flows":{"notes":{"default_visibility":"secret"}}}`},
 		{"unknown screen action", `{"layouts":{"task_detail":[["nonexistent"]]}}`},

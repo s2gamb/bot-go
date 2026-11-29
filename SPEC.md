@@ -54,6 +54,7 @@ bot-go/
 │   │   ├── menu.go              # Universal 4-zone grid compiler, paginator & EditOrSendMessage
 │   │   ├── callback.go          # Compact stateless callback_data codecs (<= 64 bytes)
 │   │   ├── dialog.go            # Ephemeral TTL-backed PendingDialog state for text inputs
+│   │   ├── list_cache.go        # Per-technician, per-filter ticket bucket session cache
 │   │   ├── auth_handler.go      # /auth <token>, /logout, /help, identity verification
 │   │   ├── list_handler.go      # /start, 4-zone Ticket List & Filter Picker dialog
 │   │   ├── detail_handler.go    # Ticket Detail view + DetailActionProvider & ListActionProvider
@@ -183,7 +184,9 @@ Optional `ticket_statuses` entries in `config.json` match synced statuses by `id
   "features": {
     "ticket_list": {
       "filters": ["my", "un", "grp"],
-      "default_filter": "my"
+      "default_filter": "my",
+      "bucket_pages": 8,
+      "cache_ttl_seconds": 90
     },
     "ticket_create": { "enabled": true },
     "ticket_edit": {
@@ -291,7 +294,7 @@ Every inline-keyboard screen renders top-to-bottom using the same four zones:
 | Prefix | Format | Purpose | Worst-Case Bytes |
 | :---: | :--- | :--- | :---: |
 | `noop` | `noop` | Non-interactive page indicator | 4 |
-| `l:` | `l:<filter>:<page>[:<returnPage>]` | Render Ticket List (`my`, `un`, `grp`) | <= 16 |
+| `l:` | `l:<filter>:<page>[:<returnPage>\|r]` | Render Ticket List (`my`, `un`, `grp`; `:r` forces live refresh) | <= 16 |
 | `fp:` | `fp:<filter>:<page>` | Open Filter Picker | <= 13 |
 | `c:` | `c:<id>:<filter>:<page>[:<sub>]` | Root `ListActionProvider` (`c:new:...`) | <= 35 |
 | `d:` | `d:<ticketID>:<filter>:<page>` | Open Ticket Detail | <= 22 |
@@ -303,6 +306,7 @@ Every inline-keyboard screen renders top-to-bottom using the same four zones:
 
 ### 7.1 Ticket List & Filter Picker (`l:`, `fp:`)
 - **Filters**: `my` (*My Open Tickets*), `un` (*Unassigned Tickets*), `grp` (*All My Groups* via `technician_groups`), all excluding `StatusRegistry.ExcludedOpenTicketStatuses()`.
+- **Bucket Session Caching**: Reads tickets in multi-page buckets (`bucket_pages * REQUESTS_PER_PAGE`, default `8 * 8 = 64`, clamped `<= 100` as an exact multiple of `REQUESTS_PER_PAGE`) and caches slim summaries (`ID`, `Subject`, `StatusName`) per `(telegramUserID, filter, bucketPage)` for a fixed `cache_ttl_seconds` (`90s` default; `0` disables caching). Clicking `Refresh •` (`l:<filter>:<page>:r`) clears that `(user, filter)` bucket set and refetches live; `/start`, `/auth`, `/logout`, SDP auth errors, and `InvalidateListCache` action hooks clear all cached buckets for the user.
 - **4-Zone Rendering**:
   1. Ticket buttons (`#<ID> <StatusEmoji> <Subject>`).
   2. Paginator (`alwaysShow = false`, shown only when multiple pages exist).

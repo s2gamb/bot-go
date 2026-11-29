@@ -27,6 +27,7 @@ type Router struct {
 	requestsPerPage int
 	logger          *slog.Logger
 	dialogs         *DialogManager
+	listCache       *TicketListCache
 	actionProviders map[string]DetailActionProvider
 	actionOrder     []DetailActionProvider
 	listProviders   map[string]ListActionProvider
@@ -56,6 +57,7 @@ func NewRouter(
 		requestsPerPage: requestsPerPage,
 		logger:          logger,
 		dialogs:         NewDialogManager(defaultDialogTTL),
+		listCache:       NewTicketListCache(),
 		actionProviders: make(map[string]DetailActionProvider, len(providers)),
 		actionOrder:     providers,
 		listProviders:   make(map[string]ListActionProvider),
@@ -94,6 +96,14 @@ func (r *Router) SetUIConfig(ui *config.UIConfig) {
 		return
 	}
 	r.ui = ui
+}
+
+// InvalidateUserListCache clears all cached ticket list buckets for a Telegram user.
+func (r *Router) InvalidateUserListCache(userID int64) {
+	if r == nil || r.listCache == nil {
+		return
+	}
+	r.listCache.ClearUser(userID)
 }
 
 func (r *Router) uiConfig() *config.UIConfig {
@@ -182,12 +192,13 @@ func (r *Router) DefaultHandler(ctx context.Context, b *tgbot.Bot, update *model
 		}
 
 		tc := &TextContext{
-			Bot:     b,
-			Message: update.Message,
-			Tech:    rec,
-			Token:   token,
-			Dialog:  dlg,
-			Dialogs: r.dialogs,
+			Bot:                 b,
+			Message:             update.Message,
+			Tech:                rec,
+			Token:               token,
+			Dialog:              dlg,
+			Dialogs:             r.dialogs,
+			InvalidateListCache: func() { r.InvalidateUserListCache(rec.TelegramUserID) },
 			HandleSDPErr: func(errCtx context.Context, sdpErr error) {
 				r.handleSDPError(errCtx, b, dlg.ChatID, dlg.EditMessageID, rec.TelegramUserID, sdpErr)
 			},
@@ -224,12 +235,13 @@ func (r *Router) handleCancelCommand(ctx context.Context, b *tgbot.Bot, update *
 
 	if tip, ok := r.findTextInputProvider(dlg.ActionID); ok {
 		tc := &TextContext{
-			Bot:     b,
-			Message: update.Message,
-			Tech:    sess.Record,
-			Token:   sess.Token,
-			Dialog:  dlg,
-			Dialogs: r.dialogs,
+			Bot:                 b,
+			Message:             update.Message,
+			Tech:                sess.Record,
+			Token:               sess.Token,
+			Dialog:              dlg,
+			Dialogs:             r.dialogs,
+			InvalidateListCache: func() { r.InvalidateUserListCache(userID) },
 			HandleSDPErr: func(errCtx context.Context, sdpErr error) {
 				r.handleSDPError(errCtx, b, dlg.ChatID, dlg.EditMessageID, userID, sdpErr)
 			},

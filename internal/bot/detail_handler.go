@@ -23,46 +23,49 @@ const (
 // ActionContext carries all request, auth, navigation, and Telegram message context
 // passed to a DetailActionProvider when handling a callback.
 type ActionContext struct {
-	Bot          *tgbot.Bot
-	Callback     *models.CallbackQuery
-	ChatID       int64
-	MessageID    int
-	Tech         *store.TechnicianRecord
-	Token        string
-	TicketID     string
-	Filter       sdp.FilterKind
-	Page         int
-	Sub          string
-	Dialogs      *DialogManager
-	HandleSDPErr func(ctx context.Context, err error)
+	Bot                 *tgbot.Bot
+	Callback            *models.CallbackQuery
+	ChatID              int64
+	MessageID           int
+	Tech                *store.TechnicianRecord
+	Token               string
+	TicketID            string
+	Filter              sdp.FilterKind
+	Page                int
+	Sub                 string
+	Dialogs             *DialogManager
+	InvalidateListCache func()
+	HandleSDPErr        func(ctx context.Context, err error)
 }
 
 // ListActionContext carries auth, list navigation, and Telegram message context
 // passed to a ListActionProvider (e.g., v2 Create Ticket) when handling a "c:" callback.
 type ListActionContext struct {
-	Bot          *tgbot.Bot
-	Callback     *models.CallbackQuery
-	ChatID       int64
-	MessageID    int
-	Tech         *store.TechnicianRecord
-	Token        string
-	Filter       sdp.FilterKind
-	Page         int
-	Sub          string
-	Dialogs      *DialogManager
-	HandleSDPErr func(ctx context.Context, err error)
+	Bot                 *tgbot.Bot
+	Callback            *models.CallbackQuery
+	ChatID              int64
+	MessageID           int
+	Tech                *store.TechnicianRecord
+	Token               string
+	Filter              sdp.FilterKind
+	Page                int
+	Sub                 string
+	Dialogs             *DialogManager
+	InvalidateListCache func()
+	HandleSDPErr        func(ctx context.Context, err error)
 }
 
 // TextContext carries context for a TextInputProvider handling a follow-up text message
 // during an active PendingDialog.
 type TextContext struct {
-	Bot          *tgbot.Bot
-	Message      *models.Message
-	Tech         *store.TechnicianRecord
-	Token        string
-	Dialog       *PendingDialog
-	Dialogs      *DialogManager
-	HandleSDPErr func(ctx context.Context, err error)
+	Bot                 *tgbot.Bot
+	Message             *models.Message
+	Tech                *store.TechnicianRecord
+	Token               string
+	Dialog              *PendingDialog
+	Dialogs             *DialogManager
+	InvalidateListCache func()
+	HandleSDPErr        func(ctx context.Context, err error)
 }
 
 // TicketButtonContext supplies request, authenticated technician, and list return state
@@ -252,17 +255,18 @@ func (r *Router) handleDetailActionCallback(ctx context.Context, b *tgbot.Bot, u
 	}
 
 	ac := &ActionContext{
-		Bot:       b,
-		Callback:  update.CallbackQuery,
-		ChatID:    chatID,
-		MessageID: messageID,
-		Tech:      sess.Record,
-		Token:     sess.Token,
-		TicketID:  ticketID,
-		Filter:    filter,
-		Page:      page,
-		Sub:       sub,
-		Dialogs:   r.dialogs,
+		Bot:                 b,
+		Callback:            update.CallbackQuery,
+		ChatID:              chatID,
+		MessageID:           messageID,
+		Tech:                sess.Record,
+		Token:               sess.Token,
+		TicketID:            ticketID,
+		Filter:              filter,
+		Page:                page,
+		Sub:                 sub,
+		Dialogs:             r.dialogs,
+		InvalidateListCache: func() { r.InvalidateUserListCache(sess.Record.TelegramUserID) },
 		HandleSDPErr: func(errCtx context.Context, err error) {
 			r.handleSDPError(errCtx, b, chatID, messageID, sess.Record.TelegramUserID, err)
 		},
@@ -306,16 +310,17 @@ func (r *Router) handleListActionCallback(ctx context.Context, b *tgbot.Bot, upd
 	}
 
 	lac := &ListActionContext{
-		Bot:       b,
-		Callback:  update.CallbackQuery,
-		ChatID:    chatID,
-		MessageID: messageID,
-		Tech:      sess.Record,
-		Token:     sess.Token,
-		Filter:    filter,
-		Page:      page,
-		Sub:       sub,
-		Dialogs:   r.dialogs,
+		Bot:                 b,
+		Callback:            update.CallbackQuery,
+		ChatID:              chatID,
+		MessageID:           messageID,
+		Tech:                sess.Record,
+		Token:               sess.Token,
+		Filter:              filter,
+		Page:                page,
+		Sub:                 sub,
+		Dialogs:             r.dialogs,
+		InvalidateListCache: func() { r.InvalidateUserListCache(sess.Record.TelegramUserID) },
 		HandleSDPErr: func(errCtx context.Context, err error) {
 			r.handleSDPError(errCtx, b, chatID, messageID, sess.Record.TelegramUserID, err)
 		},
@@ -329,6 +334,7 @@ func (r *Router) handleSDPError(ctx context.Context, b *tgbot.Bot, chatID int64,
 
 	msg := "⚠️ Failed to fetch data from SupportCenter Plus. Please try again."
 	if sdp.IsAuthError(err) {
+		r.InvalidateUserListCache(userID)
 		msg = "🔒 Your SupportCenter Plus API token was rejected or lacks permission.\n\nPlease re-authenticate with <code>/auth &lt;new_token&gt;</code>."
 	}
 

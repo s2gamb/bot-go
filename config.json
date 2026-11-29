@@ -20,7 +20,9 @@
   "features": {
     "ticket_list": {
       "filters": ["my", "un", "grp"],
-      "default_filter": "my"
+      "default_filter": "my",
+      "bucket_pages": 8,
+      "cache_ttl_seconds": 90
     },
     "ticket_create": {
       "enabled": true

@@ -3,8 +3,17 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/s2gamb/bot-go/internal/sdp"
+)
+
+// Default ticket list bucket caching parameters.
+const (
+	DefaultListBucketPages     = 8
+	DefaultListCacheTTLSeconds = 90
+	maxListBucketPages         = 100
+	maxListCacheTTLSeconds     = 3600
 )
 
 // Canonical screen identifiers used in config.json "layouts".
@@ -108,10 +117,12 @@ type FeaturesConfig struct {
 	Resolution   *ResolutionFeaturesConfig   `json:"resolution,omitempty"`
 }
 
-// TicketListFeaturesConfig configures enabled list filters and the default filter.
+// TicketListFeaturesConfig configures enabled list filters, the default filter, and bucket session caching.
 type TicketListFeaturesConfig struct {
-	Filters       []string `json:"filters,omitempty"`
-	DefaultFilter string   `json:"default_filter,omitempty"`
+	Filters         []string `json:"filters,omitempty"`
+	DefaultFilter   string   `json:"default_filter,omitempty"`
+	BucketPages     *int     `json:"bucket_pages,omitempty"`
+	CacheTTLSeconds *int     `json:"cache_ttl_seconds,omitempty"`
 }
 
 // TicketCreateFeaturesConfig configures the v2 Create Ticket module.
@@ -196,10 +207,12 @@ type LayoutsConfig struct {
 	Labels           map[string]string `json:"labels,omitempty"`
 }
 
-// ResolvedFeatures holds concrete boolean feature flags with defaults applied.
+// ResolvedFeatures holds concrete boolean feature flags and list parameters with defaults applied.
 type ResolvedFeatures struct {
-	Filters       []sdp.FilterKind
-	DefaultFilter sdp.FilterKind
+	Filters         []sdp.FilterKind
+	DefaultFilter   sdp.FilterKind
+	ListBucketPages int
+	ListCacheTTL    time.Duration
 
 	TicketCreateEnabled bool
 
@@ -263,7 +276,9 @@ func buildDefaultUIConfig() *UIConfig {
 				sdp.FilterUnassigned,
 				sdp.FilterMyGroups,
 			},
-			DefaultFilter: sdp.FilterMyOpen,
+			DefaultFilter:   sdp.FilterMyOpen,
+			ListBucketPages: DefaultListBucketPages,
+			ListCacheTTL:    DefaultListCacheTTLSeconds * time.Second,
 
 			TicketCreateEnabled: true,
 
@@ -330,6 +345,16 @@ func (ui *UIConfig) AllowedFilters() []sdp.FilterKind {
 // DefaultFilter returns the configured default ticket list filter.
 func (ui *UIConfig) DefaultFilter() sdp.FilterKind {
 	return ui.effective().Features.DefaultFilter
+}
+
+// ListBucketPages returns the configured number of UI pages to fetch per SDP bucket.
+func (ui *UIConfig) ListBucketPages() int {
+	return ui.effective().Features.ListBucketPages
+}
+
+// ListCacheTTL returns the fixed TTL for per-user ticket list bucket sessions (0 disables caching).
+func (ui *UIConfig) ListCacheTTL() time.Duration {
+	return ui.effective().Features.ListCacheTTL
 }
 
 // IsFilterEnabled reports whether f is enabled in features.ticket_list.filters.
@@ -455,6 +480,20 @@ func validateAndBuildUIConfig(
 				return nil, fmt.Errorf("features.ticket_list.default_filter: %q is not in enabled filters", rawDef)
 			}
 			ui.Features.DefaultFilter = defF
+		}
+		if features.TicketList.BucketPages != nil {
+			bp := *features.TicketList.BucketPages
+			if bp < 1 || bp > maxListBucketPages {
+				return nil, fmt.Errorf("features.ticket_list.bucket_pages: must be between 1 and %d, got %d", maxListBucketPages, bp)
+			}
+			ui.Features.ListBucketPages = bp
+		}
+		if features.TicketList.CacheTTLSeconds != nil {
+			ttlSec := *features.TicketList.CacheTTLSeconds
+			if ttlSec < 0 || ttlSec > maxListCacheTTLSeconds {
+				return nil, fmt.Errorf("features.ticket_list.cache_ttl_seconds: must be between 0 and %d, got %d", maxListCacheTTLSeconds, ttlSec)
+			}
+			ui.Features.ListCacheTTL = time.Duration(ttlSec) * time.Second
 		}
 	}
 
