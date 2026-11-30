@@ -65,6 +65,9 @@ func TestFormatTaskDetail(t *testing.T) {
 			Status:          &sdp.StatusRef{Ref: sdp.Ref{Name: "In Progress"}},
 			Owner:           &sdp.UserRef{Ref: sdp.Ref{Name: "Alice Tech"}},
 			PercentComplete: 50,
+			Attachments: []sdp.Attachment{
+				{ID: "12", Name: "checklist.pdf", Size: &sdp.AttachmentSize{DisplayValue: "18 KB"}},
+			},
 		},
 	}
 
@@ -76,8 +79,9 @@ func TestFormatTaskDetail(t *testing.T) {
 		"🔧 In Progress",
 		"Alice Tech",
 		"50%",
+		"<b>Files:</b> checklist.pdf (18 KB), 1 inline image",
 		"<b>cartridge</b>",
-		"[Image]",
+		"[Image #1]",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in task detail output:\n%s", want, out)

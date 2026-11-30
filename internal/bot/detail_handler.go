@@ -13,11 +13,12 @@ import (
 
 // Canonical compact callback route IDs (<= 3 chars to preserve the 64-byte Telegram callback budget).
 const (
-	ActionRouteTasks      = "tsk"
-	ActionRouteTicketEdit = "edt" // v2 Ticket Quick Actions & Edit
-	ActionRouteNotes      = "nts" // v2 Notes & Conversations
-	ActionRouteResolution = "res" // v2 Resolution
-	ListRouteCreateTicket = "new" // v2 Create Ticket ("c:new:<filter>:<page>")
+	ActionRouteTasks       = "tsk"
+	ActionRouteAttachments = "att"
+	ActionRouteTicketEdit  = "edt" // v2 Ticket Quick Actions & Edit
+	ActionRouteNotes       = "nts" // v2 Notes & Conversations
+	ActionRouteResolution  = "res" // v2 Resolution
+	ListRouteCreateTicket  = "new" // v2 Create Ticket ("c:new:<filter>:<page>")
 )
 
 // ActionContext carries all request, auth, navigation, and Telegram message context
@@ -119,6 +120,8 @@ func (r *Router) isDetailModuleEnabled(routeID string) bool {
 	switch routeID {
 	case ActionRouteTasks:
 		return ui.Features.TasksEnabled
+	case ActionRouteAttachments:
+		return ui.Features.AttachmentsEnabled
 	case ActionRouteTicketEdit:
 		return ui.Features.TicketEditEnabled
 	case ActionRouteNotes:

@@ -10,6 +10,7 @@ import (
 
 const (
 	CallbackNoop         = "noop"
+	CallbackMediaClose   = "mc"
 	PrefixList           = "l:"
 	PrefixListAction     = "c:"
 	PrefixFilterPicker   = "fp:"

@@ -24,6 +24,7 @@ const (
 	ScreenTaskList         = "task_list"
 	ScreenTaskDetail       = "task_detail"
 	ScreenTaskEdit         = "task_edit"
+	ScreenAttachmentList   = "attachment_list"
 	ScreenNoteList         = "note_list"         // v2
 	ScreenResolutionDetail = "resolution_detail" // v2
 )
@@ -36,6 +37,8 @@ const (
 	ActionStatus      = "status"
 	ActionTechnician  = "technician"
 	ActionTasks       = "tasks"
+	ActionAttachments = "attachments"
+	ActionDownloadAll = "download_all"
 	ActionNotes       = "notes"
 	ActionResolution  = "resolution"
 	ActionAdd         = "add"
@@ -52,6 +55,7 @@ const (
 	LabelKeyRefresh = "refresh"
 	LabelKeyBack    = "back"
 	LabelKeyCancel  = "cancel"
+	LabelKeyClose   = "close"
 )
 
 // Canonical workflow option values in config.json "flows".
@@ -68,13 +72,14 @@ var allowedScreenActions = map[string]map[string]struct{}{
 		ActionAddTicket: {},
 	},
 	ScreenTicketDetail: {
-		ActionAssignMe:   {},
-		ActionEdit:       {},
-		ActionStatus:     {},
-		ActionTechnician: {},
-		ActionTasks:      {},
-		ActionNotes:      {},
-		ActionResolution: {},
+		ActionAssignMe:    {},
+		ActionEdit:        {},
+		ActionStatus:      {},
+		ActionTechnician:  {},
+		ActionTasks:       {},
+		ActionAttachments: {},
+		ActionNotes:       {},
+		ActionResolution:  {},
 	},
 	ScreenTicketEdit: {
 		ActionStatus:     {},
@@ -85,6 +90,7 @@ var allowedScreenActions = map[string]map[string]struct{}{
 	},
 	ScreenTaskDetail: {
 		ActionMarkDone:    {},
+		ActionAttachments: {},
 		ActionEdit:        {},
 		ActionStatus:      {},
 		ActionOwner:       {},
@@ -97,13 +103,17 @@ var allowedScreenActions = map[string]map[string]struct{}{
 		ActionDescription: {},
 		ActionDelete:      {},
 	},
+	ScreenAttachmentList: {
+		ActionDownloadAll: {},
+	},
 	ScreenNoteList: {
 		ActionAddNote: {},
 		ActionReply:   {},
 	},
 	ScreenResolutionDetail: {
-		ActionEdit:    {},
-		ActionResolve: {},
+		ActionAttachments: {},
+		ActionEdit:        {},
+		ActionResolve:     {},
 	},
 }
 
@@ -113,6 +123,7 @@ type FeaturesConfig struct {
 	TicketCreate *TicketCreateFeaturesConfig `json:"ticket_create,omitempty"`
 	TicketEdit   *TicketEditFeaturesConfig   `json:"ticket_edit,omitempty"`
 	Tasks        *TasksFeaturesConfig        `json:"tasks,omitempty"`
+	Attachments  *AttachmentsFeaturesConfig  `json:"attachments,omitempty"`
 	Notes        *NotesFeaturesConfig        `json:"notes,omitempty"`
 	Resolution   *ResolutionFeaturesConfig   `json:"resolution,omitempty"`
 }
@@ -147,6 +158,11 @@ type TasksFeaturesConfig struct {
 	EditOwner       *bool `json:"edit_owner,omitempty"`
 	EditDescription *bool `json:"edit_description,omitempty"`
 	Delete          *bool `json:"delete,omitempty"`
+}
+
+// AttachmentsFeaturesConfig configures attachment and inline image downloads across screens.
+type AttachmentsFeaturesConfig struct {
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 // NotesFeaturesConfig configures the v2 Notes & Conversations module.
@@ -202,6 +218,7 @@ type LayoutsConfig struct {
 	TaskList         [][]string        `json:"task_list,omitempty"`
 	TaskDetail       [][]string        `json:"task_detail,omitempty"`
 	TaskEdit         [][]string        `json:"task_edit,omitempty"`
+	AttachmentList   [][]string        `json:"attachment_list,omitempty"`
 	NoteList         [][]string        `json:"note_list,omitempty"`
 	ResolutionDetail [][]string        `json:"resolution_detail,omitempty"`
 	Labels           map[string]string `json:"labels,omitempty"`
@@ -228,6 +245,8 @@ type ResolvedFeatures struct {
 	TasksEditOwner       bool
 	TasksEditDescription bool
 	TasksDelete          bool
+
+	AttachmentsEnabled bool
 
 	NotesEnabled bool
 	NotesAddNote bool
@@ -295,6 +314,8 @@ func buildDefaultUIConfig() *UIConfig {
 			TasksEditDescription: true,
 			TasksDelete:          true,
 
+			AttachmentsEnabled: true,
+
 			NotesEnabled: true,
 			NotesAddNote: true,
 			NotesReply:   true,
@@ -314,13 +335,14 @@ func buildDefaultUIConfig() *UIConfig {
 		},
 		grids: map[string][][]string{
 			ScreenTicketList:       {{ActionAddTicket}},
-			ScreenTicketDetail:     {{ActionAssignMe, ActionEdit}, {ActionTasks, ActionNotes}, {ActionResolution}},
+			ScreenTicketDetail:     {{ActionAssignMe, ActionEdit}, {ActionTasks, ActionNotes}, {ActionAttachments, ActionResolution}},
 			ScreenTicketEdit:       {{ActionStatus, ActionTechnician}},
 			ScreenTaskList:         {{ActionAdd}},
-			ScreenTaskDetail:       {{ActionMarkDone}, {ActionEdit}, {ActionDelete}},
+			ScreenTaskDetail:       {{ActionMarkDone}, {ActionAttachments}, {ActionEdit}, {ActionDelete}},
 			ScreenTaskEdit:         {{ActionOwner}, {ActionStatus}, {ActionDescription}},
+			ScreenAttachmentList:   {{ActionDownloadAll}},
 			ScreenNoteList:         {{ActionAddNote, ActionReply}},
-			ScreenResolutionDetail: {{ActionEdit, ActionResolve}},
+			ScreenResolutionDetail: {{ActionAttachments}, {ActionEdit, ActionResolve}},
 		},
 		templateLayouts: make(map[string][][]string),
 		labels:          make(map[string]string),
@@ -515,6 +537,9 @@ func validateAndBuildUIConfig(
 		ui.Features.TasksEditDescription = boolOrDefault(features.Tasks.EditDescription, ui.Features.TasksEditDescription)
 		ui.Features.TasksDelete = boolOrDefault(features.Tasks.Delete, ui.Features.TasksDelete)
 	}
+	if features.Attachments != nil {
+		ui.Features.AttachmentsEnabled = boolOrDefault(features.Attachments.Enabled, ui.Features.AttachmentsEnabled)
+	}
 	if features.Notes != nil {
 		ui.Features.NotesEnabled = boolOrDefault(features.Notes.Enabled, ui.Features.NotesEnabled)
 		ui.Features.NotesAddNote = boolOrDefault(features.Notes.AddNote, ui.Features.NotesAddNote)
@@ -571,6 +596,7 @@ func validateAndBuildUIConfig(
 		{ScreenTaskList, layouts.TaskList},
 		{ScreenTaskDetail, layouts.TaskDetail},
 		{ScreenTaskEdit, layouts.TaskEdit},
+		{ScreenAttachmentList, layouts.AttachmentList},
 		{ScreenNoteList, layouts.NoteList},
 		{ScreenResolutionDetail, layouts.ResolutionDetail},
 	}

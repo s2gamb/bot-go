@@ -76,10 +76,12 @@ func run() error {
 	repStore := store.NewSupportRepStore(db)
 	tasksProvider := bot.NewTasksProvider(sdpSvc, repStore, cfg.RequestsPerPage, logger)
 	tasksProvider.SetUIConfig(uiCfg)
+	attachmentsProvider := bot.NewAttachmentsProvider(sdpSvc, cfg.RequestsPerPage, logger)
+	attachmentsProvider.SetUIConfig(uiCfg)
 	createTicketProvider := bot.NewCreateTicketProvider(sdpSvc, logger)
 	createTicketProvider.SetUIConfig(uiCfg)
 
-	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger, tasksProvider)
+	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger, tasksProvider, attachmentsProvider)
 	router.RegisterListActionProviders(createTicketProvider)
 	router.SetTemplateFields(cfg.Instance.TemplateFields())
 	router.SetUIConfig(uiCfg)

@@ -39,7 +39,7 @@ func BuildActionGrid(
 				continue
 			}
 			cp := *btn
-			cp.Text = ui.Label(screen, actionID, cp.Text)
+			cp.Text = resolveActionButtonLabel(ui, screen, actionID, cp.Text)
 			row = append(row, cp)
 		}
 		if len(row) > 0 {
@@ -154,6 +154,38 @@ func EditOrSendMessage(
 		},
 		ReplyMarkup: markup,
 	})
+}
+
+func resolveActionButtonLabel(ui *config.UIConfig, screen, actionID, defaultText string) string {
+	custom := ui.Label(screen, actionID, "")
+	if custom == "" {
+		return defaultText
+	}
+	if badge := trailingCountBadge(defaultText); badge != "" && !strings.HasSuffix(custom, badge) {
+		return custom + badge
+	}
+	return custom
+}
+
+// trailingCountBadge extracts a trailing " (N)" numeric count suffix (e.g. "📎 Files (3)" -> " (3)").
+func trailingCountBadge(label string) string {
+	if !strings.HasSuffix(label, ")") {
+		return ""
+	}
+	openIdx := strings.LastIndex(label, " (")
+	if openIdx < 0 {
+		return ""
+	}
+	digits := label[openIdx+2 : len(label)-1]
+	if digits == "" {
+		return ""
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return label[openIdx:]
 }
 
 func isMessageNotModifiedErr(err error) bool {

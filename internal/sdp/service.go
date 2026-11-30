@@ -16,11 +16,12 @@ import (
 
 // Service wraps sdp-go clients for identity lookup (via service token) and per-technician ticket queries.
 type Service struct {
-	baseURL       string
-	telegramField string
-	httpClient    *http.Client
-	serviceClient *sdp.Client
-	statuses      *StatusRegistry
+	baseURL        string
+	telegramField  string
+	httpClient     *http.Client
+	downloadClient *http.Client
+	serviceClient  *sdp.Client
+	statuses       *StatusRegistry
 }
 
 // NewService creates a new SupportCenter Plus service wrapper.
@@ -46,6 +47,14 @@ func NewService(baseURL, serviceToken, telegramField string, insecureTLS bool) (
 		Transport: transport,
 	}
 
+	downloadClient := &http.Client{
+		Timeout: downloadTimeout,
+		Transport: &maxBytesRoundTripper{
+			base:     transport,
+			maxBytes: MaxTelegramDocumentBytes,
+		},
+	}
+
 	svcClient, err := sdp.NewClient(
 		baseURL,
 		sdp.WithAuthToken(serviceToken),
@@ -56,11 +65,20 @@ func NewService(baseURL, serviceToken, telegramField string, insecureTLS bool) (
 	}
 
 	return &Service{
-		baseURL:       baseURL,
-		telegramField: telegramField,
-		httpClient:    httpClient,
-		serviceClient: svcClient,
+		baseURL:        baseURL,
+		telegramField:  telegramField,
+		httpClient:     httpClient,
+		downloadClient: downloadClient,
+		serviceClient:  svcClient,
 	}, nil
+}
+
+// BaseURL returns the configured SupportCenter Plus base URL (without trailing slash).
+func (s *Service) BaseURL() string {
+	if s == nil {
+		return ""
+	}
+	return s.baseURL
 }
 
 // SetStatusRegistry attaches instance-specific ticket and task status definitions to the service.

@@ -299,8 +299,8 @@ func TestRouter_EndToEndFlow(t *testing.T) {
 		},
 	})
 	mu.Lock()
-	if !strings.Contains(lastSentTxt, "E-42") || !strings.Contains(lastSentTxt, "[Image]") {
-		t.Fatalf("expected ticket detail with sanitized description and [Image], got: %s", lastSentTxt)
+	if !strings.Contains(lastSentTxt, "E-42") || !strings.Contains(lastSentTxt, "[Image #1]") {
+		t.Fatalf("expected ticket detail with sanitized description and [Image #1], got: %s", lastSentTxt)
 	}
 	mu.Unlock()
 }

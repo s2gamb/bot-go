@@ -62,17 +62,28 @@ func TestRepositoryConfigJSON_IsValid(t *testing.T) {
 		t.Fatal("expected valid UIConfig in shipped config.json")
 	}
 
-	wantDetail := [][]string{{ActionMarkDone}, {ActionEdit}, {ActionDelete}}
+	wantTicketDetail := [][]string{{ActionAssignMe, ActionEdit}, {ActionTasks, ActionNotes}, {ActionAttachments, ActionResolution}}
+	wantDetail := [][]string{{ActionMarkDone}, {ActionAttachments}, {ActionEdit}, {ActionDelete}}
 	wantEdit := [][]string{{ActionOwner}, {ActionStatus}, {ActionDescription}}
+	wantAttList := [][]string{{ActionDownloadAll}}
 	for name, ui := range map[string]*UIConfig{
 		"DefaultUIConfig": DefaultUIConfig(),
 		"config.json":     ic.UIConfig(),
 	} {
+		if !ui.Features.AttachmentsEnabled {
+			t.Fatalf("%s expected AttachmentsEnabled=true by default", name)
+		}
+		if got := ui.ScreenGrid(ScreenTicketDetail); !reflect.DeepEqual(got, wantTicketDetail) {
+			t.Fatalf("%s ScreenTicketDetail: got %+v, want %+v", name, got, wantTicketDetail)
+		}
 		if got := ui.ScreenGrid(ScreenTaskDetail); !reflect.DeepEqual(got, wantDetail) {
 			t.Fatalf("%s ScreenTaskDetail: got %+v, want %+v", name, got, wantDetail)
 		}
 		if got := ui.ScreenGrid(ScreenTaskEdit); !reflect.DeepEqual(got, wantEdit) {
 			t.Fatalf("%s ScreenTaskEdit: got %+v, want %+v", name, got, wantEdit)
+		}
+		if got := ui.ScreenGrid(ScreenAttachmentList); !reflect.DeepEqual(got, wantAttList) {
+			t.Fatalf("%s ScreenAttachmentList: got %+v, want %+v", name, got, wantAttList)
 		}
 	}
 }
@@ -181,6 +192,9 @@ func TestUIConfig_FeaturesFlowsLayouts(t *testing.T) {
 			},
 			"tasks": {
 				"delete": false
+			},
+			"attachments": {
+				"enabled": false
 			}
 		},
 		"flows": {
@@ -218,6 +232,9 @@ func TestUIConfig_FeaturesFlowsLayouts(t *testing.T) {
 	}
 	if ui.Features.TasksDelete || !ui.Features.TasksCreate {
 		t.Fatalf("unexpected tasks feature flags: %+v", ui.Features)
+	}
+	if ui.Features.AttachmentsEnabled {
+		t.Fatalf("expected AttachmentsEnabled=false when overridden, got true")
 	}
 	if ui.Flows.TaskMarkDoneRequireDescription || ui.Flows.TaskDeleteConfirm || ui.Flows.TaskAfterCreate != AfterCreateTaskList {
 		t.Fatalf("unexpected tasks flow flags: %+v", ui.Flows)

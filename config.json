@@ -42,6 +42,9 @@
       "edit_description": true,
       "delete": true
     },
+    "attachments": {
+      "enabled": true
+    },
     "notes": {
       "enabled": true,
       "add_note": true,
@@ -77,7 +80,7 @@
     "ticket_detail": [
       ["assign_me", "edit"],
       ["tasks", "notes"],
-      ["resolution"]
+      ["attachments", "resolution"]
     ],
     "ticket_edit": [
       ["status", "technician"]
@@ -87,6 +90,7 @@
     ],
     "task_detail": [
       ["mark_done"],
+      ["attachments"],
       ["edit"],
       ["delete"]
     ],
@@ -94,6 +98,9 @@
       ["owner"],
       ["status"],
       ["description"]
+    ],
+    "attachment_list": [
+      ["download_all"]
     ],
     "note_list": [
       ["add_note", "reply"]

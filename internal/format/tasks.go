@@ -101,11 +101,24 @@ func (f *Formatter) TaskDetail(ticketID string, task *sdp.DefaultTask) string {
 		writeField(&meta, "Actual End", formatSDPTime(task.ActualEndTime))
 	}
 
+	var baseURL string
+	if f != nil {
+		baseURL = f.sdpBaseURL
+	}
+	var rawDescHTML string
+	if task.Description != nil && strings.TrimSpace(*task.Description) != "" {
+		rawDescHTML = *task.Description
+	}
+	inlineImgs := DeduplicateInlineImages(task.Attachments, ExtractInlineImages(rawDescHTML, baseURL))
+	if filesSummary := FormatMediaSummary(task.Attachments, inlineImgs); filesSummary != "" {
+		writeField(&meta, "Files", filesSummary)
+	}
+
 	meta.WriteString("\n<b>Description:</b>\n")
 
 	var desc string
-	if task.Description != nil && strings.TrimSpace(*task.Description) != "" {
-		desc = SanitizeAndTruncateHTML(*task.Description, maxDetailDescRunes)
+	if rawDescHTML != "" {
+		desc, _ = SanitizeHTMLWithImages(rawDescHTML, maxDetailDescRunes, baseURL)
 	}
 	if desc == "" {
 		desc = "<i>No description provided.</i>"
@@ -117,8 +130,8 @@ func (f *Formatter) TaskDetail(ticketID string, task *sdp.DefaultTask) string {
 		if budget < 200 {
 			budget = 200
 		}
-		if task.Description != nil {
-			desc = SanitizeAndTruncateHTML(*task.Description, budget)
+		if rawDescHTML != "" {
+			desc, _ = SanitizeHTMLWithImages(rawDescHTML, budget, baseURL)
 		}
 		result = meta.String() + desc
 	}

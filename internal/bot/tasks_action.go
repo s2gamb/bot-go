@@ -77,7 +77,7 @@ func (p *TasksProvider) ID() string {
 }
 
 func (p *TasksProvider) formatter() *format.Formatter {
-	return format.NewFormatter(p.sdp.Statuses(), nil)
+	return format.NewFormatter(p.sdp.Statuses(), nil).WithBaseURL(p.sdp.BaseURL())
 }
 
 func (p *TasksProvider) hasAnyEditFeature() bool {
@@ -395,6 +395,117 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		}
 		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
 		p.applyOwnerChange(ctx, ac, parts[0], taskPage, parts[2])
+
+	case strings.HasPrefix(ac.Sub, "at:"):
+		if !ui.Features.AttachmentsEnabled {
+			p.answerDisabled(ctx, ac)
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(ac.Sub, "at:"), ":")
+		if (len(parts) < 2 || len(parts) > 4) || parts[0] == "" {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		taskPage, err := strconv.Atoi(parts[1])
+		if err != nil || taskPage < 1 {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		attPage := 1
+		if len(parts) >= 3 {
+			ap, err := strconv.Atoi(parts[2])
+			if err != nil || ap < 1 {
+				p.answerInvalid(ctx, ac)
+				return
+			}
+			attPage = ap
+		}
+		var returnPage int
+		if len(parts) == 4 {
+			rp, err := strconv.Atoi(parts[3])
+			if err != nil || rp < 2 {
+				p.answerInvalid(ctx, ac)
+				return
+			}
+			returnPage = rp
+		}
+		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
+		p.renderTaskAttachmentPicker(ctx, ac, parts[0], taskPage, attPage, returnPage)
+
+	case strings.HasPrefix(ac.Sub, "fa:"):
+		if !ui.Features.AttachmentsEnabled {
+			p.answerDisabled(ctx, ac)
+			return
+		}
+		parts := strings.SplitN(strings.TrimPrefix(ac.Sub, "fa:"), ":", 3)
+		if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		taskPage, err := strconv.Atoi(parts[1])
+		if err != nil || taskPage < 1 {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
+		p.downloadTaskAttachmentByID(ctx, ac, parts[0], taskPage, parts[2])
+
+	case strings.HasPrefix(ac.Sub, "fx:"):
+		if !ui.Features.AttachmentsEnabled {
+			p.answerDisabled(ctx, ac)
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(ac.Sub, "fx:"), ":")
+		if len(parts) != 3 || parts[0] == "" {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		taskPage, err1 := strconv.Atoi(parts[1])
+		attIdx, err2 := strconv.Atoi(parts[2])
+		if err1 != nil || taskPage < 1 || err2 != nil || attIdx < 0 {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
+		p.downloadTaskAttachmentByIndex(ctx, ac, parts[0], taskPage, attIdx)
+
+	case strings.HasPrefix(ac.Sub, "fi:"):
+		if !ui.Features.AttachmentsEnabled {
+			p.answerDisabled(ctx, ac)
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(ac.Sub, "fi:"), ":")
+		if len(parts) != 3 || parts[0] == "" {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		taskPage, err1 := strconv.Atoi(parts[1])
+		imgIdx, err2 := strconv.Atoi(parts[2])
+		if err1 != nil || taskPage < 1 || err2 != nil || imgIdx < 1 {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
+		p.downloadTaskInlineImage(ctx, ac, parts[0], taskPage, imgIdx)
+
+	case strings.HasPrefix(ac.Sub, "fall:"):
+		if !ui.Features.AttachmentsEnabled {
+			p.answerDisabled(ctx, ac)
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(ac.Sub, "fall:"), ":")
+		if len(parts) != 3 || parts[0] == "" {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		taskPage, err1 := strconv.Atoi(parts[1])
+		attPage, err2 := strconv.Atoi(parts[2])
+		if err1 != nil || taskPage < 1 || err2 != nil || attPage < 1 {
+			p.answerInvalid(ctx, ac)
+			return
+		}
+		ac.Dialogs.Clear(ac.Tech.TelegramUserID)
+		p.downloadTaskBatch(ctx, ac, parts[0], taskPage, attPage)
 
 	default:
 		p.answerInvalid(ctx, ac)
@@ -1301,6 +1412,21 @@ func (p *TasksProvider) taskActionCatalog(
 				),
 			}
 		},
+		config.ActionAttachments: func() *models.InlineKeyboardButton {
+			if !ui.Features.AttachmentsEnabled {
+				return nil
+			}
+			items := CollectTaskMediaItems(task, p.sdp.BaseURL())
+			if len(items) == 0 {
+				return nil
+			}
+			return &models.InlineKeyboardButton{
+				Text: fmt.Sprintf("📎 Files (%d)", len(items)),
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("at:%s:%d", taskID, taskPage),
+				),
+			}
+		},
 		config.ActionEdit: func() *models.InlineKeyboardButton {
 			if !p.hasAnyEditFeature() {
 				return nil
@@ -1488,4 +1614,210 @@ func formatMarkDoneDescriptionPrompt(taskID, completedStatus, validationErr stri
 	}
 	b.WriteString("<i>Click Cancel or send /cancel to abort.</i>")
 	return b.String()
+}
+
+func (p *TasksProvider) renderTaskAttachmentPicker(ctx context.Context, ac *ActionContext, taskID string, taskPage, attPage, returnPage int) {
+	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: ac.Callback.ID,
+	})
+
+	task, err := p.sdp.GetTask(ctx, ac.Token, ac.TicketID, taskID)
+	if err != nil {
+		ac.HandleSDPErr(ctx, err)
+		return
+	}
+
+	ui := p.uiConfig()
+	items := CollectTaskMediaItems(task, p.sdp.BaseURL())
+	title := fmt.Sprintf("📎 <b>Files for Task #%s</b> (Ticket #%s)", stdhtml.EscapeString(taskID), stdhtml.EscapeString(ac.TicketID))
+
+	text, kb, _ := BuildAttachmentPicker(ui, AttachmentPickerConfig{
+		TitleHTML:  title,
+		Items:      items,
+		Page:       attPage,
+		ReturnPage: returnPage,
+		PerPage:    p.perPage,
+		SelectItemCB: func(item MediaItem) string {
+			return p.encodeSelectTaskMediaCallback(ac.TicketID, ac.Filter, ac.Page, taskID, taskPage, item)
+		},
+		PageCB: func(next int) string {
+			return EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("at:%s:%d:%d", taskID, taskPage, next))
+		},
+		JumpFirstCB: func(fromPage int) string {
+			return EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("at:%s:%d:1:%d", taskID, taskPage, fromPage))
+		},
+		DownloadAllCB: func(effPage int) string {
+			return EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("fall:%s:%d:%d", taskID, taskPage, effPage))
+		},
+		RefreshCB: func(effPage int) string {
+			return EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("at:%s:%d:%d", taskID, taskPage, effPage))
+		},
+		BackCB:            EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("v:%s:%d", taskID, taskPage)),
+		BackLabel:         ui.Label(config.ScreenTaskDetail, config.LabelKeyBack, "« Back to Task"),
+		SecondaryBackCB:   EncodeDetailCallback(ac.TicketID, ac.Filter, ac.Page),
+		SecondaryBackText: "« Back to Ticket",
+	})
+
+	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
+}
+
+func (p *TasksProvider) encodeSelectTaskMediaCallback(ticketID string, filter sdp.FilterKind, page int, taskID string, taskPage int, item MediaItem) string {
+	if item.Kind == MediaKindInlineImage {
+		return EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("fi:%s:%d:%d", taskID, taskPage, item.ImageIndex))
+	}
+	attID := strings.TrimSpace(item.Attachment.ID)
+	if attID != "" && !strings.Contains(attID, ":") {
+		raw := fmt.Sprintf("%s%s:%s:%s:%d:fa:%s:%d:%s", PrefixDetailAction, p.ID(), ticketID, sdp.ParseFilterKind(string(filter)), max(page, 1), taskID, taskPage, attID)
+		if len(raw) <= maxCallbackDataBytes {
+			return raw
+		}
+	}
+	return EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("fx:%s:%d:%d", taskID, taskPage, item.AttachmentIdx))
+}
+
+func (p *TasksProvider) downloadTaskAttachmentByID(ctx context.Context, ac *ActionContext, taskID string, taskPage int, attID string) {
+	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: ac.Callback.ID,
+		Text:            "⏬ Downloading...",
+	})
+
+	task, err := p.sdp.GetTask(ctx, ac.Token, ac.TicketID, taskID)
+	if err != nil {
+		ac.HandleSDPErr(ctx, err)
+		return
+	}
+	att, ok := findAttachmentByID(task.Attachments, attID)
+	if !ok {
+		p.sendMissingTaskMediaNotice(ctx, ac, taskID, "Attachment #"+attID)
+		return
+	}
+	p.deliverTaskAttachment(ctx, ac, taskID, att)
+}
+
+func (p *TasksProvider) downloadTaskAttachmentByIndex(ctx context.Context, ac *ActionContext, taskID string, taskPage int, idx int) {
+	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: ac.Callback.ID,
+		Text:            "⏬ Downloading...",
+	})
+
+	task, err := p.sdp.GetTask(ctx, ac.Token, ac.TicketID, taskID)
+	if err != nil {
+		ac.HandleSDPErr(ctx, err)
+		return
+	}
+	if idx < 0 || idx >= len(task.Attachments) {
+		p.sendMissingTaskMediaNotice(ctx, ac, taskID, fmt.Sprintf("Attachment #%d", idx+1))
+		return
+	}
+	p.deliverTaskAttachment(ctx, ac, taskID, task.Attachments[idx])
+}
+
+func (p *TasksProvider) downloadTaskInlineImage(ctx context.Context, ac *ActionContext, taskID string, taskPage int, imgIdx int) {
+	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: ac.Callback.ID,
+		Text:            "⏬ Downloading...",
+	})
+
+	task, err := p.sdp.GetTask(ctx, ac.Token, ac.TicketID, taskID)
+	if err != nil {
+		ac.HandleSDPErr(ctx, err)
+		return
+	}
+	imgs := format.ExtractInlineImages(TaskDescriptionHTML(task), p.sdp.BaseURL())
+	img, ok := findInlineImageByIndex(imgs, imgIdx)
+	if !ok {
+		p.sendMissingTaskMediaNotice(ctx, ac, taskID, fmt.Sprintf("Inline Image #%d", imgIdx))
+		return
+	}
+	p.deliverTaskInlineImage(ctx, ac, taskID, img)
+}
+
+func (p *TasksProvider) downloadTaskBatch(ctx context.Context, ac *ActionContext, taskID string, taskPage int, attPage int) {
+	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: ac.Callback.ID,
+		Text:            "⏬ Downloading files...",
+	})
+
+	task, err := p.sdp.GetTask(ctx, ac.Token, ac.TicketID, taskID)
+	if err != nil {
+		ac.HandleSDPErr(ctx, err)
+		return
+	}
+	items := CollectTaskMediaItems(task, p.sdp.BaseURL())
+	batch := BatchItemsForDownloadAll(items, attPage, p.perPage)
+	for _, item := range batch {
+		if item.Kind == MediaKindInlineImage {
+			if !p.deliverTaskInlineImage(ctx, ac, taskID, item.InlineImage) {
+				return
+			}
+		} else {
+			if !p.deliverTaskAttachment(ctx, ac, taskID, item.Attachment) {
+				return
+			}
+		}
+	}
+}
+
+func (p *TasksProvider) deliverTaskAttachment(ctx context.Context, ac *ActionContext, taskID string, att sdpapi.Attachment) bool {
+	ui := p.uiConfig()
+	label := MediaItemShortName(MediaItem{Kind: MediaKindAttachment, Attachment: att})
+	file, err := p.sdp.DownloadTaskAttachment(ctx, ac.Token, ac.TicketID, taskID, att)
+	if err != nil {
+		HandleMediaDownloadError(
+			ctx,
+			ac.Bot,
+			ac.ChatID,
+			ui,
+			label,
+			p.sdp.TicketWebURL(ac.TicketID),
+			err,
+			ac.HandleSDPErr,
+			p.logger,
+		)
+		return !sdp.IsAuthError(err)
+	}
+	icon := attachmentEmoji(file.Filename, file.ContentType)
+	caption := FormatMediaCaption(icon, file.Filename, fmt.Sprintf("Task #%s (Ticket #%s)", taskID, ac.TicketID))
+	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
+		p.logger.Error("failed to send task attachment to telegram", "ticket_id", ac.TicketID, "task_id", taskID, "filename", file.Filename, "err", err)
+	}
+	return true
+}
+
+func (p *TasksProvider) deliverTaskInlineImage(ctx context.Context, ac *ActionContext, taskID string, img format.InlineImage) bool {
+	ui := p.uiConfig()
+	label := MediaItemShortName(MediaItem{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img})
+	file, err := p.sdp.DownloadInlineImage(ctx, ac.Token, img.Src, img.Index)
+	if err != nil {
+		HandleMediaDownloadError(
+			ctx,
+			ac.Bot,
+			ac.ChatID,
+			ui,
+			label,
+			p.sdp.TicketWebURL(ac.TicketID),
+			err,
+			ac.HandleSDPErr,
+			p.logger,
+		)
+		return !sdp.IsAuthError(err)
+	}
+	display := fmt.Sprintf("Inline Image #%d", img.Index)
+	if img.Alt != "" {
+		display = fmt.Sprintf("Inline Image #%d (%s)", img.Index, img.Alt)
+	}
+	caption := FormatMediaCaption("🖼", display, fmt.Sprintf("Task #%s (Ticket #%s)", taskID, ac.TicketID))
+	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
+		p.logger.Error("failed to send task inline image to telegram", "ticket_id", ac.TicketID, "task_id", taskID, "index", img.Index, "err", err)
+	}
+	return true
+}
+
+func (p *TasksProvider) sendMissingTaskMediaNotice(ctx context.Context, ac *ActionContext, taskID, label string) {
+	_, _ = ac.Bot.SendMessage(ctx, &tgbot.SendMessageParams{
+		ChatID:      ac.ChatID,
+		ParseMode:   models.ParseModeHTML,
+		Text:        fmt.Sprintf("⚠️ <b>%s</b> is no longer available on Task #%s.", stdhtml.EscapeString(label), stdhtml.EscapeString(taskID)),
+		ReplyMarkup: MediaCloseKeyboard(p.uiConfig()),
+	})
 }

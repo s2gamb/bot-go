@@ -108,7 +108,8 @@ func TestFormatButtonLabel_And_TicketDetail(t *testing.T) {
 		`<a href="https://sdp.local/WorkOrder.do?woMode=viewWO&amp;woID=606"><b>#606</b></a>`,
 		"Open (Overdue 🔥)",
 		"Bob User ⭐",
-		"[Image]",
+		"<b>Files:</b> 1 inline image",
+		"[Image #1]",
 		"(truncated)",
 	} {
 		if !strings.Contains(detail, want) {
@@ -355,5 +356,65 @@ func TestFormatTicketDetail_TemplateExtraFields(t *testing.T) {
 	}
 	if utf8.RuneCountInString(gotDates) > telegramMaxRunes {
 		t.Fatalf("expected detail with large extraFields + ShortDescription <= %d runes, got %d", telegramMaxRunes, utf8.RuneCountInString(gotDates))
+	}
+}
+
+func TestExtractInlineImages_And_FormatMediaSummary(t *testing.T) {
+	rawHTML := `
+		<div>
+			<p>First: <img src="/inline/WorkOrder/5/err1.png" alt="Error Dialog"/></p>
+			<p>Same host: <img src="https://sdp.local/api/v3/requests/images/77" title="Diagram"/></p>
+			<p>Duplicate first: <img src="/inline/WorkOrder/5/err1.png"/></p>
+			<p>Data URI: <img src="data:image/png;base64,iVBORw0KGgo="/></p>
+			<p>External pixel: <img src="https://tracker.external.com/open.gif"/></p>
+			<p>CID image: <img src="cid:part1@company.com"/></p>
+		</div>
+	`
+
+	sanitized, imgs := SanitizeHTMLWithImages(rawHTML, 0, "https://sdp.local")
+	if len(imgs) != 3 {
+		t.Fatalf("expected 3 unique downloadable inline images, got %d: %+v", len(imgs), imgs)
+	}
+	if imgs[0].Index != 1 || imgs[0].Alt != "Error Dialog" ||
+		imgs[1].Index != 2 || imgs[1].Alt != "Diagram" ||
+		imgs[2].Index != 3 {
+		t.Fatalf("unexpected extracted image metadata: %+v", imgs)
+	}
+
+	for _, want := range []string{
+		"First: [Image #1]",
+		"Same host: [Image #2]",
+		"Duplicate first: [Image #1]",
+		"Data URI: [Image #3]",
+		"External pixel: [Image]",
+		"CID image: [Image]",
+	} {
+		if !strings.Contains(sanitized, want) {
+			t.Errorf("expected %q in sanitized output:\n%s", want, sanitized)
+		}
+	}
+
+	// Even when truncated early, all 3 inline images are still extracted for the picker.
+	truncText, truncImgs := SanitizeHTMLWithImages(rawHTML, 18, "https://sdp.local")
+	if len(truncImgs) != 3 || !strings.Contains(truncText, "(truncated)") {
+		t.Fatalf("expected full image extraction on truncated HTML, got text=%q imgs=%d", truncText, len(truncImgs))
+	}
+
+	// DeduplicateInlineImages omits inline images already listed in attachments by ContentURL.
+	atts := []sdp.Attachment{
+		{
+			ID:         "901",
+			Name:       "err1.png",
+			Size:       &sdp.AttachmentSize{DisplayValue: "42 KB"},
+			ContentURL: "/inline/WorkOrder/5/err1.png",
+		},
+	}
+	deduped := DeduplicateInlineImages(atts, imgs)
+	if len(deduped) != 2 {
+		t.Fatalf("expected 2 non-duplicate inline images, got %d: %+v", len(deduped), deduped)
+	}
+	summary := FormatMediaSummary(atts, deduped)
+	if summary != "err1.png (42 KB), 2 inline images" {
+		t.Fatalf("unexpected FormatMediaSummary: %q", summary)
 	}
 }

@@ -3,6 +3,7 @@ package format
 import (
 	"fmt"
 	stdhtml "html"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ type TemplateField struct {
 type Formatter struct {
 	statuses       *botsdp.StatusRegistry
 	templateFields map[string][]TemplateField
+	sdpBaseURL     string
 }
 
 // NewFormatter creates a Formatter backed by the given StatusRegistry and per-template extra field definitions.
@@ -38,6 +40,17 @@ func NewFormatter(statuses *botsdp.StatusRegistry, templateFields map[string][]T
 		statuses:       statuses,
 		templateFields: templateFields,
 	}
+}
+
+// WithBaseURL returns a shallow copy of Formatter configured with sdpBaseURL so inline <img>
+// host matching aligns with SupportCenter download rules.
+func (f *Formatter) WithBaseURL(sdpBaseURL string) *Formatter {
+	if f == nil {
+		return &Formatter{sdpBaseURL: strings.TrimSpace(sdpBaseURL)}
+	}
+	cp := *f
+	cp.sdpBaseURL = strings.TrimSpace(sdpBaseURL)
+	return &cp
 }
 
 // TicketStatusEmoji returns the configured emoji for a ticket status name.
@@ -98,10 +111,17 @@ func (f *Formatter) TicketSummaryButtonLabel(id, subject, statusName string) str
 // and sanitized description in Telegram HTML.
 func (f *Formatter) TicketDetail(req *sdp.DefaultRequest, webURL string) string {
 	var extraFields []TemplateField
-	if f != nil && req != nil && req.Template != nil && len(f.templateFields) > 0 {
-		extraFields = f.templateFields[strings.TrimSpace(req.Template.ID)]
+	var baseURL string
+	if f != nil {
+		baseURL = f.sdpBaseURL
+		if req != nil && req.Template != nil && len(f.templateFields) > 0 {
+			extraFields = f.templateFields[strings.TrimSpace(req.Template.ID)]
+		}
 	}
-	return FormatTicketDetail(req, webURL, extraFields...)
+	if baseURL == "" && webURL != "" {
+		baseURL = extractOrigin(webURL)
+	}
+	return formatTicketDetailWithBaseURL(req, webURL, baseURL, extraFields...)
 }
 
 // FormatButtonLabel produces a single-line ticket button label with default status emoji fallback.
@@ -123,6 +143,10 @@ func FormatListHeader(filterLabel string, page int, count int) string {
 
 // FormatTicketDetail renders a single ticket's metadata, optional extra fields, and sanitized description in Telegram HTML.
 func FormatTicketDetail(req *sdp.DefaultRequest, webURL string, extraFields ...TemplateField) string {
+	return formatTicketDetailWithBaseURL(req, webURL, extractOrigin(webURL), extraFields...)
+}
+
+func formatTicketDetailWithBaseURL(req *sdp.DefaultRequest, webURL, sdpBaseURL string, extraFields ...TemplateField) string {
 	if req == nil {
 		return "<i>Ticket data unavailable.</i>"
 	}
@@ -175,15 +199,20 @@ func FormatTicketDetail(req *sdp.DefaultRequest, webURL string, extraFields ...T
 		writeField(&meta, label, val)
 	}
 
-	meta.WriteString("\n<b>Description:</b>\n")
-	metaStr := meta.String()
-
 	var rawDescHTML string
 	if req.Description != nil && strings.TrimSpace(*req.Description) != "" {
 		rawDescHTML = *req.Description
 	} else if strings.TrimSpace(req.ShortDescription) != "" {
 		rawDescHTML = req.ShortDescription
 	}
+
+	inlineImgs := DeduplicateInlineImages(req.Attachments, ExtractInlineImages(rawDescHTML, sdpBaseURL))
+	if filesSummary := FormatMediaSummary(req.Attachments, inlineImgs); filesSummary != "" {
+		writeField(&meta, "Files", filesSummary)
+	}
+
+	meta.WriteString("\n<b>Description:</b>\n")
+	metaStr := meta.String()
 
 	descBudget := min(maxDetailDescRunes, telegramMaxRunes-utf8.RuneCountInString(metaStr)-32)
 	if descBudget < 64 {
@@ -192,7 +221,7 @@ func FormatTicketDetail(req *sdp.DefaultRequest, webURL string, extraFields ...T
 
 	var desc string
 	if rawDescHTML != "" {
-		desc = SanitizeAndTruncateHTML(rawDescHTML, descBudget)
+		desc, _ = SanitizeHTMLWithImages(rawDescHTML, descBudget, sdpBaseURL)
 	}
 	if desc == "" {
 		desc = "<i>No description provided.</i>"
@@ -204,11 +233,100 @@ func FormatTicketDetail(req *sdp.DefaultRequest, webURL string, extraFields ...T
 		if tighter < 64 {
 			tighter = 64
 		}
-		desc = SanitizeAndTruncateHTML(rawDescHTML, tighter)
+		desc, _ = SanitizeHTMLWithImages(rawDescHTML, tighter, sdpBaseURL)
 		result = metaStr + desc
 	}
 
 	return result
+}
+
+// DeduplicateInlineImages filters out inline <img> entries whose normalized path already matches
+// an explicit attachment's ContentURL so the same resource is not counted or listed twice.
+func DeduplicateInlineImages(attachments []sdp.Attachment, inlineImages []InlineImage) []InlineImage {
+	if len(inlineImages) == 0 || len(attachments) == 0 {
+		return inlineImages
+	}
+	attPaths := make(map[string]struct{}, len(attachments))
+	for _, a := range attachments {
+		if p := normalizeURLPathKey(a.ContentURL); p != "" {
+			attPaths[p] = struct{}{}
+		}
+	}
+	if len(attPaths) == 0 {
+		return inlineImages
+	}
+	out := make([]InlineImage, 0, len(inlineImages))
+	for _, img := range inlineImages {
+		if p := normalizeURLPathKey(img.Src); p != "" {
+			if _, dup := attPaths[p]; dup {
+				continue
+			}
+		}
+		out = append(out, img)
+	}
+	return out
+}
+
+// FormatMediaSummary builds a concise single-line summary of attachments and inline images
+// reusable across Ticket, Task, Conversation, and Resolution detail views.
+func FormatMediaSummary(attachments []sdp.Attachment, inlineImages []InlineImage) string {
+	var parts []string
+	if n := len(attachments); n > 0 {
+		names := make([]string, 0, min(n, 2))
+		for i := 0; i < n && len(names) < 2; i++ {
+			name := strings.TrimSpace(attachments[i].Name)
+			if name == "" {
+				name = fmt.Sprintf("file #%d", i+1)
+			}
+			if utf8.RuneCountInString(name) > 28 {
+				r := []rune(name)
+				name = string(r[:27]) + "…"
+			}
+			if n == 1 && attachments[i].Size != nil && strings.TrimSpace(attachments[i].Size.String()) != "" {
+				name = fmt.Sprintf("%s (%s)", name, strings.TrimSpace(attachments[i].Size.String()))
+			}
+			names = append(names, name)
+		}
+		if n == 1 {
+			parts = append(parts, names[0])
+		} else if n > len(names) {
+			parts = append(parts, fmt.Sprintf("%d attachments (%s, +%d more)", n, strings.Join(names, ", "), n-len(names)))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d attachments (%s)", n, strings.Join(names, ", ")))
+		}
+	}
+	if m := len(inlineImages); m > 0 {
+		if m == 1 {
+			parts = append(parts, "1 inline image")
+		} else {
+			parts = append(parts, fmt.Sprintf("%d inline images", m))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func extractOrigin(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func normalizeURLPathKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Path == "" {
+		return ""
+	}
+	p := "/" + strings.TrimLeft(u.Path, "/")
+	if u.RawQuery != "" {
+		p += "?" + u.RawQuery
+	}
+	return p
 }
 
 func writeField(b *strings.Builder, label, value string) {

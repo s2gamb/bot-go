@@ -47,24 +47,27 @@ bot-go/
 │   │   └── statuses.go          # Synced /api/v3/statuses cache
 │   ├── sdp/
 │   │   ├── service.go           # Service-token sync methods + per-technician API operations
+│   │   ├── downloads.go         # Bounded (<=50 MB) SSRF-safe attachment, URL & inline image downloads
 │   │   ├── filters.go           # Ticket list filter presets -> sdp.ListOptions / SearchCriterion
 │   │   └── statuses.go          # StatusRegistry, emoji inference, compact status picker codes
 │   ├── bot/
-│   │   ├── router.go            # DM-only & auth middleware, command/callback/text dispatch
+│   │   ├── router.go            # DM-only & auth middleware, command/callback/text dispatch & media close
 │   │   ├── menu.go              # Universal 4-zone grid compiler, paginator & EditOrSendMessage
 │   │   ├── callback.go          # Compact stateless callback_data codecs (<= 64 bytes)
 │   │   ├── dialog.go            # Ephemeral TTL-backed PendingDialog state for text inputs
 │   │   ├── list_cache.go        # Per-technician, per-filter ticket bucket session cache
+│   │   ├── media.go             # Shared MediaItem collector, 4-zone file picker & smart Telegram sender
 │   │   ├── auth_handler.go      # /auth <token>, /logout, /help, identity verification
 │   │   ├── list_handler.go      # /start, 4-zone Ticket List & Filter Picker dialog
 │   │   ├── detail_handler.go    # Ticket Detail view + DetailActionProvider & ListActionProvider
-│   │   ├── tasks_action.go      # Tasks module (list, detail, create, complete, edit, delete)
+│   │   ├── attachments_action.go# Ticket attachments & inline images provider ("a:att:...")
+│   │   ├── tasks_action.go      # Tasks module (list, detail, files, create, complete, edit, delete)
 │   │   ├── status_picker.go     # Reusable inline status selector keyboard
 │   │   └── tech_picker.go       # Reusable paginated support-rep selector keyboard
 │   └── format/
-│       ├── html.go              # SupportCenter HTML -> Telegram HTML sanitizer & [Image] marker
-│       ├── ticket.go            # Ticket button labels, template UDF extraction & detail formatter
-│       └── tasks.go             # Task button labels, list header & detail formatter
+│       ├── html.go              # SupportCenter HTML -> Telegram HTML sanitizer & [Image #N] extractor
+│       ├── ticket.go            # Ticket button labels, template UDF extraction, file summary & detail
+│       └── tasks.go             # Task button labels, list header, file summary & detail formatter
 ├── config.json                  # Instance overrides, template fields, features, flows & layouts
 ├── Dockerfile
 ├── docker-compose.yml
@@ -204,6 +207,9 @@ Optional `ticket_statuses` entries in `config.json` match synced statuses by `id
       "edit_description": true,
       "delete": true
     },
+    "attachments": {
+      "enabled": true
+    },
     "notes": {
       "enabled": true,
       "add_note": true,
@@ -237,12 +243,13 @@ Optional `ticket_statuses` entries in `config.json` match synced statuses by `id
     "ticket_detail": [
       ["assign_me", "edit"],
       ["tasks", "notes"],
-      ["resolution"]
+      ["attachments", "resolution"]
     ],
     "ticket_edit": [["status", "technician"]],
     "task_list": [["add"]],
     "task_detail": [
       ["mark_done"],
+      ["attachments"],
       ["edit"],
       ["delete"]
     ],
@@ -251,6 +258,7 @@ Optional `ticket_statuses` entries in `config.json` match synced statuses by `id
       ["status"],
       ["description"]
     ],
+    "attachment_list": [["download_all"]],
     "note_list": [["add_note", "reply"]],
     "resolution_detail": [["edit", "resolve"]],
     "labels": {
@@ -281,24 +289,26 @@ Every inline-keyboard screen renders top-to-bottom using the same four zones:
 | Screen Key | Route Prefix | Default Zone 3 Grid | Allowed Action IDs | Zone 4 Footer |
 | :--- | :---: | :--- | :--- | :--- |
 | `ticket_list` | `l:` / `fp:` / `c:` | `[["add_ticket"]]` | `add_ticket` | `[ Filter: <Name> ▾ ] [ Refresh • ]` |
-| `ticket_detail` | `d:` / `a:` | `[["assign_me", "edit"], ["tasks", "notes"], ["resolution"]]` | `assign_me`, `edit`, `status`, `technician`, `tasks`, `notes`, `resolution` | `[ Refresh • ] [ « Back to List ]` |
+| `ticket_detail` | `d:` / `a:` | `[["assign_me", "edit"], ["tasks", "notes"], ["attachments", "resolution"]]` | `assign_me`, `edit`, `status`, `technician`, `tasks`, `attachments`, `notes`, `resolution` | `[ Refresh • ] [ « Back to List ]` |
 | `ticket_edit` *(v2)* | `a:edt:` | `[["status", "technician"]]` | `status`, `technician` | `[ « Back to Ticket ]` |
 | `task_list` | `a:tsk:` | `[["add"]]` | `add` | `[ Refresh • ] [ « Back to Ticket ]` |
-| `task_detail` | `a:tsk:` | `[["mark_done"], ["edit"], ["delete"]]` | `mark_done`, `edit`, `status`, `owner`, `description`, `delete` | `[ Refresh • ] [ « Back to Tasks ]` + `[ « Back to Ticket ]` |
+| `task_detail` | `a:tsk:` | `[["mark_done"], ["attachments"], ["edit"], ["delete"]]` | `mark_done`, `attachments`, `edit`, `status`, `owner`, `description`, `delete` | `[ Refresh • ] [ « Back to Tasks ]` + `[ « Back to Ticket ]` |
 | `task_edit` | `a:tsk:` | `[["owner"], ["status"], ["description"]]` | `owner`, `status`, `description`, `delete` | `[ « Back to Task ]` |
+| `attachment_list` | `a:att:` / `a:tsk:` | `[["download_all"]]` | `download_all` | `[ Refresh • ] [ « Back ... ]` |
 | `note_list` *(v2)* | `a:nts:` | `[["add_note", "reply"]]` | `add_note`, `reply` | `[ Refresh • ] [ « Back to Ticket ]` |
-| `resolution_detail` *(v2)* | `a:res:` | `[["edit", "resolve"]]` | `edit`, `resolve` | `[ Refresh • ] [ « Back to Ticket ]` |
+| `resolution_detail` *(v2)* | `a:res:` | `[["attachments"], ["edit", "resolve"]]` | `attachments`, `edit`, `resolve` | `[ Refresh • ] [ « Back to Ticket ]` |
 
 ### 6.3 Stateless Callback Wire Protocol (`<= 64` Bytes)
 
 | Prefix | Format | Purpose | Worst-Case Bytes |
 | :---: | :--- | :--- | :---: |
 | `noop` | `noop` | Non-interactive page indicator | 4 |
+| `mc` | `mc` | Dismiss/delete a downloaded media message | 2 |
 | `l:` | `l:<filter>:<page>[:<returnPage>\|r]` | Render Ticket List (`my`, `un`, `grp`; `:r` forces live refresh) | <= 16 |
 | `fp:` | `fp:<filter>:<page>` | Open Filter Picker | <= 13 |
 | `c:` | `c:<id>:<filter>:<page>[:<sub>]` | Root `ListActionProvider` (`c:new:...`) | <= 35 |
 | `d:` | `d:<ticketID>:<filter>:<page>` | Open Ticket Detail | <= 22 |
-| `a:` | `a:<id>:<ticketID>:<filter>:<page>[:<sub>]` | `DetailActionProvider` (`tsk`, `edt`, `nts`, `res`) | <= 55 |
+| `a:` | `a:<id>:<ticketID>:<filter>:<page>[:<sub>]` | `DetailActionProvider` (`tsk`, `att`, `edt`, `nts`, `res`) | <= 58 |
 
 ---
 
@@ -318,8 +328,13 @@ Every inline-keyboard screen renders top-to-bottom using the same four zones:
 - Renders Zone 3 via `TicketDetailGrid(templateID)` across registered `DetailActionProvider`s, followed by `[ Refresh • ] [ « Back to List ]`.
 
 ### 7.3 Tasks Module (`a:tsk:`)
-- **Sub-routes**: `""` / `p:<taskPage>` (list), `add` / `cancel` (create task dialog), `v:<taskID>:<taskPage>` (detail), `dn:<taskID>:<taskPage>` / `dnc:...` (mark done + optional description prompt), `ed:<taskID>:<taskPage>` (edit menu), `st:...` / `ss:<taskID>:<taskPage>:<code>` (status picker), `ot:<taskID>:<taskPage>:<repPage>` / `os:<taskID>:<taskPage>:<techID|0>` (owner picker), `ds:...` / `dsc:...` (edit description dialog), `dl:...` / `dlc:...` (delete task + optional confirm).
+- **Sub-routes**: `""` / `p:<taskPage>` (list), `add` / `cancel` (create task dialog), `v:<taskID>:<taskPage>` (detail), `at:<taskID>:<taskPage>[:<attPage>]` / `fa:` / `fx:` / `fi:` / `fall:` (task attachments & inline images), `dn:<taskID>:<taskPage>` / `dnc:...` (mark done + optional description prompt), `ed:<taskID>:<taskPage>` (edit menu), `st:...` / `ss:<taskID>:<taskPage>:<code>` (status picker), `ot:<taskID>:<taskPage>:<repPage>` / `os:<taskID>:<taskPage>:<techID|0>` (owner picker), `ds:...` / `dsc:...` (edit description dialog), `dl:...` / `dlc:...` (delete task + optional confirm).
 - **Flattened Layout Support**: Placing `status`, `owner`, `description`, or `delete` directly on `layouts.task_detail` (without `edit`) automatically routes sub-dialog `« Back` / `« Cancel` buttons directly back to `Task Detail`.
+
+### 7.4 Attachments & Inline Images (`a:att:`, `mc`, `internal/bot/media.go`)
+- **Dynamic Exposure**: `CollectMediaItems` merges explicit SDP `attachments[]` with unique downloadable `<img src="...">` tags extracted from HTML (`data:image/*` URIs, relative SupportCenter paths, and same-host SupportCenter URLs; external tracking URLs and `cid:` references are ignored). When at least one item exists, `📎 Files (N)` renders in Zone 3 on `ticket_detail` and `task_detail` (and is directly reusable for `note_list`/conversations and `resolution_detail`), while `<b>Files:</b> ...` and `[Image #N]` markers appear in the formatted detail text.
+- **4-Zone Inline Picker (`ScreenAttachmentList`)**: Paginated per-item download buttons (`🖼`, `📕`, `📄`, `🗜`, `📎`), paginator row, `[ 📥 Download All (N) ]` (bounded to 10 items per batch to avoid Telegram flood limits), and contextual `« Back` navigation.
+- **Bounded Per-Technician Downloads & Smart Delivery**: Downloads execute with the technician's personal `authtoken`, strictly scoped to `SDP_BASE_URL` and capped at `50 MB` (`io.LimitReader`). Raster images (`jpeg`/`png`/`webp` `<= 10 MB` with valid aspect ratio `<= 20:1`) use `SendPhoto` (automatically falling back to `SendDocument` if Telegram rejects image dimensions), while all other files `<= 50 MB` use `SendDocument`. Every delivered media message carries a stateless `[ 🗑 Close ]` (`mc`) button that calls `DeleteMessage` (gracefully stripping stale markup if the message is `> 48h` old) while leaving the active SPA message intact.
 
 ---
 

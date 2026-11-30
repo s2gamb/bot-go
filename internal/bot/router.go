@@ -114,7 +114,7 @@ func (r *Router) uiConfig() *config.UIConfig {
 }
 
 func (r *Router) formatter() *format.Formatter {
-	return format.NewFormatter(r.sdp.Statuses(), r.templateFields)
+	return format.NewFormatter(r.sdp.Statuses(), r.templateFields).WithBaseURL(r.sdp.BaseURL())
 }
 
 func (r *Router) findTextInputProvider(actionID string) (TextInputProvider, bool) {
@@ -144,6 +144,7 @@ func (r *Router) Register(b *tgbot.Bot) {
 
 	// Callback queries
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, CallbackNoop, tgbot.MatchTypeExact, r.dmOnly(r.handleNoopCallback))
+	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, CallbackMediaClose, tgbot.MatchTypeExact, r.dmOnly(r.requireAuth(r.handleMediaCloseCallback)))
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixList, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleListCallback)))
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixListAction, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleListActionCallback)))
 	b.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, PrefixFilterPicker, tgbot.MatchTypePrefix, r.dmOnly(r.requireAuth(r.handleFilterPickerCallback)))
@@ -371,4 +372,38 @@ func (r *Router) handleNoopCallback(ctx context.Context, b *tgbot.Bot, update *m
 			CallbackQueryID: update.CallbackQuery.ID,
 		})
 	}
+}
+
+func (r *Router) handleMediaCloseCallback(ctx context.Context, b *tgbot.Bot, update *models.Update) {
+	if update.CallbackQuery == nil {
+		return
+	}
+	chatID, messageID, ok := extractCallbackChatAndMessageID(update.CallbackQuery.Message)
+	if !ok {
+		_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+			CallbackQueryID: update.CallbackQuery.ID,
+		})
+		return
+	}
+
+	deleted, err := b.DeleteMessage(ctx, &tgbot.DeleteMessageParams{
+		ChatID:    chatID,
+		MessageID: messageID,
+	})
+	if err != nil || !deleted {
+		// Messages older than 48h cannot be deleted by bots; strip the stale button cleanly instead.
+		_, _ = b.EditMessageReplyMarkup(ctx, &tgbot.EditMessageReplyMarkupParams{
+			ChatID:    chatID,
+			MessageID: messageID,
+		})
+		_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+			CallbackQueryID: update.CallbackQuery.ID,
+			Text:            "Messages older than 48h must be deleted manually.",
+		})
+		return
+	}
+
+	_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: update.CallbackQuery.ID,
+	})
 }
