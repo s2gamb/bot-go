@@ -28,6 +28,64 @@ const (
 	unassignOwnerToken = "0"
 )
 
+var (
+	_ Module               = (*TasksProvider)(nil)
+	_ DetailActionProvider = (*TasksProvider)(nil)
+	_ TextInputProvider    = (*TasksProvider)(nil)
+	_ UIConfigurable       = (*TasksProvider)(nil)
+	_ ModuleGate           = (*TasksProvider)(nil)
+)
+
+func init() {
+	config.RegisterModuleConfigSpec(config.ModuleConfigSpec{
+		Name: config.ModuleTasks,
+		Capabilities: []string{
+			"create",
+			"mark_done",
+			"edit_status",
+			"edit_owner",
+			"edit_description",
+			"delete",
+		},
+		Screens: []config.ScreenSpec{
+			{
+				Screen:         config.ScreenTaskList,
+				AllowedActions: []string{config.ActionAdd},
+				DefaultGrid:    [][]string{{config.ActionAdd}},
+				ParentActions:  map[string][]string{config.ScreenTicketDetail: {config.ActionTasks}},
+			},
+			{
+				Screen: config.ScreenTaskDetail,
+				AllowedActions: []string{
+					config.ActionMarkDone,
+					config.ActionFiles,
+					config.ActionEdit,
+					config.ActionStatus,
+					config.ActionOwner,
+					config.ActionDescription,
+					config.ActionDelete,
+				},
+				DefaultGrid: [][]string{
+					{config.ActionMarkDone},
+					{config.ActionFiles},
+					{config.ActionEdit},
+					{config.ActionDelete},
+				},
+			},
+			{
+				Screen:         config.ScreenTaskEdit,
+				AllowedActions: []string{config.ActionOwner, config.ActionStatus, config.ActionDescription, config.ActionDelete},
+				DefaultGrid:    [][]string{{config.ActionOwner}, {config.ActionStatus}, {config.ActionDescription}},
+			},
+		},
+	})
+}
+
+// TasksModule constructs a TasksProvider from shared ModuleDeps.
+func TasksModule(deps ModuleDeps) Module {
+	return NewTasksProvider(deps.SDP, deps.RepStore, deps.PerPage, deps.Logger)
+}
+
 // TasksProvider implements DetailActionProvider and TextInputProvider for viewing,
 // creating, completing, editing, and deleting tasks on a ticket.
 type TasksProvider struct {
@@ -74,6 +132,14 @@ func (p *TasksProvider) uiConfig() *config.UIConfig {
 // ID returns the short callback identifier for this provider.
 func (p *TasksProvider) ID() string {
 	return tasksActionID
+}
+
+// Enabled reports whether the Tasks module is enabled in ui.
+func (p *TasksProvider) Enabled(ui *config.UIConfig) bool {
+	if ui == nil {
+		return true
+	}
+	return ui.Features.TasksEnabled
 }
 
 func (p *TasksProvider) formatter() *format.Formatter {
@@ -397,7 +463,7 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.applyOwnerChange(ctx, ac, parts[0], taskPage, parts[2])
 
 	case strings.HasPrefix(ac.Sub, "at:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -433,7 +499,7 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.renderTaskAttachmentPicker(ctx, ac, parts[0], taskPage, attPage, returnPage)
 
 	case strings.HasPrefix(ac.Sub, "fa:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -451,7 +517,7 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.downloadTaskAttachmentByID(ctx, ac, parts[0], taskPage, parts[2])
 
 	case strings.HasPrefix(ac.Sub, "fx:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -470,7 +536,7 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.downloadTaskAttachmentByIndex(ctx, ac, parts[0], taskPage, attIdx)
 
 	case strings.HasPrefix(ac.Sub, "fi:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -489,7 +555,7 @@ func (p *TasksProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.downloadTaskInlineImage(ctx, ac, parts[0], taskPage, imgIdx)
 
 	case strings.HasPrefix(ac.Sub, "fall:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -961,7 +1027,28 @@ func (p *TasksProvider) renderTaskDetailFor(
 ) {
 	task, err := p.sdp.GetTask(ctx, token, ticketID, taskID)
 	if err != nil {
-		handleSDPErr(ctx, err)
+		if sdp.IsAuthError(err) {
+			handleSDPErr(ctx, err)
+			return
+		}
+		p.logger.Error("failed to load task detail", "ticket_id", ticketID, "task_id", taskID, "err", err)
+		errKB := &models.InlineKeyboardMarkup{
+			InlineKeyboard: [][]models.InlineKeyboardButton{
+				{
+					{
+						Text:         p.uiConfig().Label(config.ScreenTaskDetail, config.LabelKeyBack, "« Back to Tasks"),
+						CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", max(taskPage, 1))),
+					},
+				},
+				{
+					{
+						Text:         "« Back to Ticket",
+						CallbackData: EncodeDetailCallback(ticketID, filter, page),
+					},
+				},
+			},
+		}
+		EditOrSendMessage(ctx, b, chatID, editMessageID, "⚠️ Failed to load this task from SupportCenter Plus. Please try again.", errKB)
 		return
 	}
 
@@ -1167,7 +1254,28 @@ func (p *TasksProvider) renderEditMenuFor(
 ) {
 	task, err := p.sdp.GetTask(ctx, token, ticketID, taskID)
 	if err != nil {
-		handleSDPErr(ctx, err)
+		if sdp.IsAuthError(err) {
+			handleSDPErr(ctx, err)
+			return
+		}
+		p.logger.Error("failed to load task detail", "ticket_id", ticketID, "task_id", taskID, "err", err)
+		errKB := &models.InlineKeyboardMarkup{
+			InlineKeyboard: [][]models.InlineKeyboardButton{
+				{
+					{
+						Text:         p.uiConfig().Label(config.ScreenTaskDetail, config.LabelKeyBack, "« Back to Tasks"),
+						CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", max(taskPage, 1))),
+					},
+				},
+				{
+					{
+						Text:         "« Back to Ticket",
+						CallbackData: EncodeDetailCallback(ticketID, filter, page),
+					},
+				},
+			},
+		}
+		EditOrSendMessage(ctx, b, chatID, editMessageID, "⚠️ Failed to load this task from SupportCenter Plus. Please try again.", errKB)
 		return
 	}
 
@@ -1343,7 +1451,7 @@ func (p *TasksProvider) renderDeleteConfirm(ctx context.Context, ac *ActionConte
 		InlineKeyboard: [][]models.InlineKeyboardButton{
 			{
 				{
-					Text: "🗑 Yes, Delete",
+					Text: "Yes, Delete",
 					CallbackData: EncodeActionSubCallback(
 						p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("dlc:%s:%d", taskID, taskPage),
 					),
@@ -1406,14 +1514,14 @@ func (p *TasksProvider) taskActionCatalog(
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: "✅ Mark as Done",
+				Text: "Mark as Done",
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("dn:%s:%d", taskID, taskPage),
 				),
 			}
 		},
-		config.ActionAttachments: func() *models.InlineKeyboardButton {
-			if !ui.Features.AttachmentsEnabled {
+		config.ActionFiles: func() *models.InlineKeyboardButton {
+			if !ui.Features.FilesEnabled {
 				return nil
 			}
 			items := CollectTaskMediaItems(task, p.sdp.BaseURL())
@@ -1421,7 +1529,7 @@ func (p *TasksProvider) taskActionCatalog(
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: fmt.Sprintf("📎 Files (%d)", len(items)),
+				Text: fmt.Sprintf("Files (%d)", len(items)),
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("at:%s:%d", taskID, taskPage),
 				),
@@ -1432,7 +1540,7 @@ func (p *TasksProvider) taskActionCatalog(
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: "✏️ Edit",
+				Text: "Edit",
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("ed:%s:%d", taskID, taskPage),
 				),
@@ -1443,7 +1551,7 @@ func (p *TasksProvider) taskActionCatalog(
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: "👤 Technician",
+				Text: "Technician",
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("ot:%s:%d:1", taskID, taskPage),
 				),
@@ -1454,7 +1562,7 @@ func (p *TasksProvider) taskActionCatalog(
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: "🔄 Status",
+				Text: "Status",
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("st:%s:%d", taskID, taskPage),
 				),
@@ -1465,7 +1573,7 @@ func (p *TasksProvider) taskActionCatalog(
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: "📝 Description",
+				Text: "Description",
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("ds:%s:%d", taskID, taskPage),
 				),
@@ -1476,7 +1584,7 @@ func (p *TasksProvider) taskActionCatalog(
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: "🗑 Delete",
+				Text: "Delete",
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page, fmt.Sprintf("dl:%s:%d", taskID, taskPage),
 				),
@@ -1745,72 +1853,33 @@ func (p *TasksProvider) downloadTaskBatch(ctx context.Context, ac *ActionContext
 	}
 	items := CollectTaskMediaItems(task, p.sdp.BaseURL())
 	batch := BatchItemsForDownloadAll(items, attPage, p.perPage)
-	for _, item := range batch {
-		if item.Kind == MediaKindInlineImage {
-			if !p.deliverTaskInlineImage(ctx, ac, taskID, item.InlineImage) {
-				return
-			}
-		} else {
-			if !p.deliverTaskAttachment(ctx, ac, taskID, item.Attachment) {
-				return
-			}
-		}
-	}
+	p.deliverTaskItems(ctx, ac, taskID, batch)
 }
 
-func (p *TasksProvider) deliverTaskAttachment(ctx context.Context, ac *ActionContext, taskID string, att sdpapi.Attachment) bool {
-	ui := p.uiConfig()
-	label := MediaItemShortName(MediaItem{Kind: MediaKindAttachment, Attachment: att})
-	file, err := p.sdp.DownloadTaskAttachment(ctx, ac.Token, ac.TicketID, taskID, att)
-	if err != nil {
-		HandleMediaDownloadError(
-			ctx,
-			ac.Bot,
-			ac.ChatID,
-			ui,
-			label,
-			p.sdp.TicketWebURL(ac.TicketID),
-			err,
-			ac.HandleSDPErr,
-			p.logger,
-		)
-		return !sdp.IsAuthError(err)
-	}
-	icon := attachmentEmoji(file.Filename, file.ContentType)
-	caption := FormatMediaCaption(icon, file.Filename, fmt.Sprintf("Task #%s (Ticket #%s)", taskID, ac.TicketID))
-	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
-		p.logger.Error("failed to send task attachment to telegram", "ticket_id", ac.TicketID, "task_id", taskID, "filename", file.Filename, "err", err)
-	}
-	return true
+func (p *TasksProvider) deliverTaskAttachment(ctx context.Context, ac *ActionContext, taskID string, att sdpapi.Attachment) {
+	p.deliverTaskItems(ctx, ac, taskID, []MediaItem{{Kind: MediaKindAttachment, Attachment: att}})
 }
 
-func (p *TasksProvider) deliverTaskInlineImage(ctx context.Context, ac *ActionContext, taskID string, img format.InlineImage) bool {
-	ui := p.uiConfig()
-	label := MediaItemShortName(MediaItem{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img})
-	file, err := p.sdp.DownloadInlineImage(ctx, ac.Token, img.Src, img.Index)
-	if err != nil {
-		HandleMediaDownloadError(
-			ctx,
-			ac.Bot,
-			ac.ChatID,
-			ui,
-			label,
-			p.sdp.TicketWebURL(ac.TicketID),
-			err,
-			ac.HandleSDPErr,
-			p.logger,
-		)
-		return !sdp.IsAuthError(err)
-	}
-	display := fmt.Sprintf("Inline Image #%d", img.Index)
-	if img.Alt != "" {
-		display = fmt.Sprintf("Inline Image #%d (%s)", img.Index, img.Alt)
-	}
-	caption := FormatMediaCaption("🖼", display, fmt.Sprintf("Task #%s (Ticket #%s)", taskID, ac.TicketID))
-	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
-		p.logger.Error("failed to send task inline image to telegram", "ticket_id", ac.TicketID, "task_id", taskID, "index", img.Index, "err", err)
-	}
-	return true
+func (p *TasksProvider) deliverTaskInlineImage(ctx context.Context, ac *ActionContext, taskID string, img format.InlineImage) {
+	p.deliverTaskItems(ctx, ac, taskID, []MediaItem{{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img}})
+}
+
+func (p *TasksProvider) deliverTaskItems(ctx context.Context, ac *ActionContext, taskID string, items []MediaItem) {
+	DeliverMediaItems(
+		ctx,
+		ac,
+		p.uiConfig(),
+		items,
+		fmt.Sprintf("Task #%s (Ticket #%s)", taskID, ac.TicketID),
+		p.sdp.TicketWebURL(ac.TicketID),
+		func(dlCtx context.Context, item MediaItem) (*sdp.DownloadedFile, error) {
+			if item.Kind == MediaKindInlineImage {
+				return p.sdp.DownloadInlineImage(dlCtx, ac.Token, item.InlineImage.Src, item.ImageIndex)
+			}
+			return p.sdp.DownloadTaskAttachment(dlCtx, ac.Token, ac.TicketID, taskID, item.Attachment)
+		},
+		p.logger,
+	)
 }
 
 func (p *TasksProvider) sendMissingTaskMediaNotice(ctx context.Context, ac *ActionContext, taskID, label string) {

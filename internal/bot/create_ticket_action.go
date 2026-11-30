@@ -15,9 +15,30 @@ const (
 )
 
 var (
+	_ Module             = (*CreateTicketProvider)(nil)
 	_ ListActionProvider = (*CreateTicketProvider)(nil)
 	_ TextInputProvider  = (*CreateTicketProvider)(nil)
+	_ UIConfigurable     = (*CreateTicketProvider)(nil)
+	_ ModuleGate         = (*CreateTicketProvider)(nil)
 )
+
+func init() {
+	config.RegisterModuleConfigSpec(config.ModuleConfigSpec{
+		Name: config.ModuleTicketCreate,
+		Screens: []config.ScreenSpec{
+			{
+				ParentActions: map[string][]string{
+					config.ScreenTicketList: {config.ActionAddTicket},
+				},
+			},
+		},
+	})
+}
+
+// CreateTicketModule constructs a CreateTicketProvider from shared ModuleDeps.
+func CreateTicketModule(deps ModuleDeps) Module {
+	return NewCreateTicketProvider(deps.SDP, deps.Logger)
+}
 
 // CreateTicketProvider implements ListActionProvider (and boilerplate TextInputProvider)
 // for creating a new SupportCenter Plus ticket from the Ticket List screen.
@@ -58,6 +79,14 @@ func (p *CreateTicketProvider) uiConfig() *config.UIConfig {
 // ID returns the short callback identifier for this provider ("new").
 func (p *CreateTicketProvider) ID() string {
 	return createTicketActionID
+}
+
+// Enabled reports whether the Create Ticket module is enabled in ui.
+func (p *CreateTicketProvider) Enabled(ui *config.UIConfig) bool {
+	if ui == nil {
+		return true
+	}
+	return ui.Features.TicketCreateEnabled
 }
 
 // ListButtons exposes the "add_ticket" button for Zone 3 of the Ticket List screen.

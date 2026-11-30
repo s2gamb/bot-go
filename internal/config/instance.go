@@ -25,17 +25,22 @@ var defaultTaskLifecycleInternals = []string{
 }
 
 // InstanceConfig holds SupportCenter / ServiceDesk Plus instance-specific workflow,
-// template, feature, flow, and screen layout configuration loaded from config.json.
-// TicketStatuses and TaskStatuses are optional overrides on top of /api/v3/statuses sync.
+// template, core screen, pluggable module, and label configuration loaded from config.json.
 type InstanceConfig struct {
-	TicketStatuses []TicketStatusConfig      `json:"ticket_statuses,omitempty"`
-	TaskStatuses   TaskStatusesConfig        `json:"task_statuses,omitempty"`
-	Templates      map[string]TemplateConfig `json:"templates,omitempty"`
-	Features       FeaturesConfig            `json:"features,omitempty"`
-	Flows          FlowsConfig               `json:"flows,omitempty"`
-	Layouts        LayoutsConfig             `json:"layouts,omitempty"`
+	Schema    string                          `json:"$schema,omitempty"`
+	Statuses  StatusesSectionConfig           `json:"statuses,omitempty"`
+	Templates map[string]TemplateConfig       `json:"templates,omitempty"`
+	Core      CoreConfig                      `json:"core,omitempty"`
+	Modules   map[string]ModuleEnvelopeConfig `json:"modules,omitempty"`
+	Labels    map[string]string               `json:"labels,omitempty"`
 
 	ui *UIConfig
+}
+
+// StatusesSectionConfig groups optional ticket and task status overrides on top of /api/v3/statuses sync.
+type StatusesSectionConfig struct {
+	Tickets []TicketStatusConfig `json:"tickets,omitempty"`
+	Tasks   TaskStatusesConfig   `json:"tasks,omitempty"`
 }
 
 // TicketStatusConfig defines an optional ticket status override or standalone entry in config.json.
@@ -64,11 +69,11 @@ type TaskStatusOptionConfig struct {
 	Terminal *bool   `json:"terminal,omitempty"`
 }
 
-// TemplateConfig defines template-specific detail view fields and optional layout override in config.json.
+// TemplateConfig defines template-specific detail view fields and optional ticket_detail layout override.
 type TemplateConfig struct {
-	Name               string                `json:"name,omitempty"`
-	Fields             []TemplateFieldConfig `json:"fields,omitempty"`
-	TicketDetailLayout [][]string            `json:"ticket_detail_layout,omitempty"`
+	Name   string                `json:"name,omitempty"`
+	Fields []TemplateFieldConfig `json:"fields,omitempty"`
+	Layout [][]string            `json:"layout,omitempty"`
 }
 
 // TemplateFieldConfig defines a request field to display on the ticket detail view
@@ -104,15 +109,17 @@ func ParseInstanceConfig(data []byte) (*InstanceConfig, error) {
 		return nil, errors.New("unexpected trailing JSON content after root object")
 	}
 
-	out := &InstanceConfig{}
+	out := &InstanceConfig{
+		Schema: strings.TrimSpace(raw.Schema),
+	}
 
-	// 1. Validate and normalize optional ticket_statuses overrides/entries
-	seenTicketIDs := make(map[string]struct{}, len(raw.TicketStatuses))
-	seenTicketCodes := make(map[string]struct{}, len(raw.TicketStatuses))
-	seenTicketNames := make(map[string]struct{}, len(raw.TicketStatuses))
-	out.TicketStatuses = make([]TicketStatusConfig, 0, len(raw.TicketStatuses))
+	// 1. Validate and normalize optional statuses.tickets overrides/entries
+	seenTicketIDs := make(map[string]struct{}, len(raw.Statuses.Tickets))
+	seenTicketCodes := make(map[string]struct{}, len(raw.Statuses.Tickets))
+	seenTicketNames := make(map[string]struct{}, len(raw.Statuses.Tickets))
+	out.Statuses.Tickets = make([]TicketStatusConfig, 0, len(raw.Statuses.Tickets))
 
-	for i, ts := range raw.TicketStatuses {
+	for i, ts := range raw.Statuses.Tickets {
 		id := strings.TrimSpace(ts.ID)
 		code := strings.TrimSpace(ts.Code)
 		name := strings.TrimSpace(ts.Name)
@@ -120,32 +127,32 @@ func ParseInstanceConfig(data []byte) (*InstanceConfig, error) {
 		emoji := cloneTrimmedStringPtr(ts.Emoji)
 
 		if id == "" && name == "" && internalName == "" {
-			return nil, fmt.Errorf("ticket_statuses[%d]: at least one of id, name, or internal_name is required", i)
+			return nil, fmt.Errorf("statuses.tickets[%d]: at least one of id, name, or internal_name is required", i)
 		}
 		if id != "" {
 			if _, dup := seenTicketIDs[id]; dup {
-				return nil, fmt.Errorf("ticket_statuses[%d]: duplicate status id %q", i, id)
+				return nil, fmt.Errorf("statuses.tickets[%d]: duplicate status id %q", i, id)
 			}
 			seenTicketIDs[id] = struct{}{}
 		}
 		if code != "" {
 			if strings.ContainsAny(code, ": \t\r\n") || len(code) > maxStatusCodeBytes {
-				return nil, fmt.Errorf("ticket_statuses[%d]: invalid code %q (must be 1-%d bytes without ':' or whitespace)", i, code, maxStatusCodeBytes)
+				return nil, fmt.Errorf("statuses.tickets[%d]: invalid code %q (must be 1-%d bytes without ':' or whitespace)", i, code, maxStatusCodeBytes)
 			}
 			if _, dup := seenTicketCodes[code]; dup {
-				return nil, fmt.Errorf("ticket_statuses[%d]: duplicate status code %q", i, code)
+				return nil, fmt.Errorf("statuses.tickets[%d]: duplicate status code %q", i, code)
 			}
 			seenTicketCodes[code] = struct{}{}
 		}
 		if name != "" {
 			lower := strings.ToLower(name)
 			if _, dup := seenTicketNames[lower]; dup {
-				return nil, fmt.Errorf("ticket_statuses[%d]: duplicate status name %q", i, name)
+				return nil, fmt.Errorf("statuses.tickets[%d]: duplicate status name %q", i, name)
 			}
 			seenTicketNames[lower] = struct{}{}
 		}
 
-		out.TicketStatuses = append(out.TicketStatuses, TicketStatusConfig{
+		out.Statuses.Tickets = append(out.Statuses.Tickets, TicketStatusConfig{
 			ID:           id,
 			Code:         code,
 			Name:         name,
@@ -156,45 +163,45 @@ func ParseInstanceConfig(data []byte) (*InstanceConfig, error) {
 		})
 	}
 
-	// 2. Validate and normalize optional task_statuses
-	initial := strings.TrimSpace(raw.TaskStatuses.Initial)
-	completed := strings.TrimSpace(raw.TaskStatuses.Completed)
+	// 2. Validate and normalize optional statuses.tasks
+	initial := strings.TrimSpace(raw.Statuses.Tasks.Initial)
+	completed := strings.TrimSpace(raw.Statuses.Tasks.Completed)
 
-	if raw.TaskStatuses.Options != nil && len(raw.TaskStatuses.Options) == 0 {
-		return nil, errors.New("task_statuses.options must contain at least one status when specified")
+	if raw.Statuses.Tasks.Options != nil && len(raw.Statuses.Tasks.Options) == 0 {
+		return nil, errors.New("statuses.tasks.options must contain at least one status when specified")
 	}
 
-	seenTaskNames := make(map[string]struct{}, len(raw.TaskStatuses.Options))
-	seenTaskCodes := make(map[string]struct{}, len(raw.TaskStatuses.Options))
+	seenTaskNames := make(map[string]struct{}, len(raw.Statuses.Tasks.Options))
+	seenTaskCodes := make(map[string]struct{}, len(raw.Statuses.Tasks.Options))
 	var options []TaskStatusOptionConfig
-	if len(raw.TaskStatuses.Options) > 0 {
-		options = make([]TaskStatusOptionConfig, 0, len(raw.TaskStatuses.Options))
+	if len(raw.Statuses.Tasks.Options) > 0 {
+		options = make([]TaskStatusOptionConfig, 0, len(raw.Statuses.Tasks.Options))
 	}
 
 	// Reserve explicit codes first so auto-generated codes never collide with explicit ones.
-	for i, opt := range raw.TaskStatuses.Options {
+	for i, opt := range raw.Statuses.Tasks.Options {
 		code := strings.TrimSpace(opt.Code)
 		if code == "" {
 			continue
 		}
 		if strings.ContainsAny(code, ": \t\r\n") || len(code) > maxStatusCodeBytes {
-			return nil, fmt.Errorf("task_statuses.options[%d]: invalid code %q (must be 1-%d bytes without ':' or whitespace)", i, code, maxStatusCodeBytes)
+			return nil, fmt.Errorf("statuses.tasks.options[%d]: invalid code %q (must be 1-%d bytes without ':' or whitespace)", i, code, maxStatusCodeBytes)
 		}
 		if _, dup := seenTaskCodes[code]; dup {
-			return nil, fmt.Errorf("task_statuses.options[%d]: duplicate code %q", i, code)
+			return nil, fmt.Errorf("statuses.tasks.options[%d]: duplicate code %q", i, code)
 		}
 		seenTaskCodes[code] = struct{}{}
 	}
 
 	autoIdx := 0
-	for i, opt := range raw.TaskStatuses.Options {
+	for i, opt := range raw.Statuses.Tasks.Options {
 		name := strings.TrimSpace(opt.Name)
 		if name == "" {
-			return nil, fmt.Errorf("task_statuses.options[%d]: name is required", i)
+			return nil, fmt.Errorf("statuses.tasks.options[%d]: name is required", i)
 		}
 		lower := strings.ToLower(name)
 		if _, dup := seenTaskNames[lower]; dup {
-			return nil, fmt.Errorf("task_statuses.options[%d]: duplicate status name %q", i, name)
+			return nil, fmt.Errorf("statuses.tasks.options[%d]: duplicate status name %q", i, name)
 		}
 		seenTaskNames[lower] = struct{}{}
 
@@ -219,7 +226,7 @@ func ParseInstanceConfig(data []byte) (*InstanceConfig, error) {
 		})
 	}
 
-	out.TaskStatuses = TaskStatusesConfig{
+	out.Statuses.Tasks = TaskStatusesConfig{
 		Initial:   initial,
 		Completed: completed,
 		Options:   options,
@@ -252,21 +259,21 @@ func ParseInstanceConfig(data []byte) (*InstanceConfig, error) {
 				})
 			}
 			out.Templates[tid] = TemplateConfig{
-				Name:               strings.TrimSpace(tmpl.Name),
-				Fields:             fields,
-				TicketDetailLayout: cloneGrid(tmpl.TicketDetailLayout),
+				Name:   strings.TrimSpace(tmpl.Name),
+				Fields: fields,
+				Layout: cloneGrid(tmpl.Layout),
 			}
 		}
 	}
 
-	// 4. Validate and build UI configuration (features, flows, layouts, per-template layouts)
-	uiCfg, err := validateAndBuildUIConfig(raw.Features, raw.Flows, raw.Layouts, out.Templates)
+	// 4. Validate and build UI configuration (core screens, pluggable modules, labels, template layouts)
+	uiCfg, err := validateAndBuildUIConfig(raw.Core, raw.Modules, raw.Labels, out.Templates)
 	if err != nil {
 		return nil, err
 	}
-	out.Features = raw.Features
-	out.Flows = raw.Flows
-	out.Layouts = raw.Layouts
+	out.Core = raw.Core
+	out.Modules = raw.Modules
+	out.Labels = raw.Labels
 	out.ui = uiCfg
 
 	return out, nil
@@ -286,7 +293,7 @@ func (ic *InstanceConfig) StatusRegistry() *sdp.StatusRegistry {
 }
 
 // BuildStatusRegistry merges synced /api/v3/statuses records with optional config.json
-// ticket_statuses and task_statuses overrides to produce a complete sdp.StatusRegistry.
+// statuses.tickets and statuses.tasks overrides to produce a complete sdp.StatusRegistry.
 func (ic *InstanceConfig) BuildStatusRegistry(synced []sdp.SyncedStatus) *sdp.StatusRegistry {
 	merged := make([]sdp.TicketStatus, 0, len(synced))
 	for _, s := range synced {
@@ -311,8 +318,8 @@ func (ic *InstanceConfig) BuildStatusRegistry(synced []sdp.SyncedStatus) *sdp.St
 	var cfgTickets []TicketStatusConfig
 	var cfgTasks TaskStatusesConfig
 	if ic != nil {
-		cfgTickets = ic.TicketStatuses
-		cfgTasks = ic.TaskStatuses
+		cfgTickets = ic.Statuses.Tickets
+		cfgTasks = ic.Statuses.Tasks
 	}
 
 	for _, ov := range cfgTickets {

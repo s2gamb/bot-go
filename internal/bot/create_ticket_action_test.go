@@ -37,7 +37,7 @@ func TestCreateTicketProvider_ListButtons(t *testing.T) {
 	}
 
 	disabledCfg, err := config.ParseInstanceConfig([]byte(`{
-		"features": { "ticket_create": { "enabled": false } }
+		"modules": { "ticket_create": { "enabled": false } }
 	}`))
 	if err != nil {
 		t.Fatalf("ParseInstanceConfig: %v", err)
@@ -162,7 +162,7 @@ func TestCreateTicketProvider_ComingSoonFlow(t *testing.T) {
 
 	// 3. When ticket_create is disabled, clicking the callback answers with an alert.
 	disabledCfg, err := config.ParseInstanceConfig([]byte(`{
-		"features": { "ticket_create": { "enabled": false } }
+		"modules": { "ticket_create": { "enabled": false } }
 	}`))
 	if err != nil {
 		t.Fatalf("ParseInstanceConfig: %v", err)

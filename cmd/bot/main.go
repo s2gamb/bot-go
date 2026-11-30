@@ -72,19 +72,16 @@ func run() error {
 	syncedStatuses := loadPersistedStatuses(ctx, db, logger)
 	sdpSvc.SetStatusRegistry(cfg.Instance.BuildStatusRegistry(syncedStatuses))
 
-	uiCfg := cfg.Instance.UIConfig()
-	repStore := store.NewSupportRepStore(db)
-	tasksProvider := bot.NewTasksProvider(sdpSvc, repStore, cfg.RequestsPerPage, logger)
-	tasksProvider.SetUIConfig(uiCfg)
-	attachmentsProvider := bot.NewAttachmentsProvider(sdpSvc, cfg.RequestsPerPage, logger)
-	attachmentsProvider.SetUIConfig(uiCfg)
-	createTicketProvider := bot.NewCreateTicketProvider(sdpSvc, logger)
-	createTicketProvider.SetUIConfig(uiCfg)
-
-	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger, tasksProvider, attachmentsProvider)
-	router.RegisterListActionProviders(createTicketProvider)
+	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger)
 	router.SetTemplateFields(cfg.Instance.TemplateFields())
-	router.SetUIConfig(uiCfg)
+	router.SetUIConfig(cfg.Instance.UIConfig())
+	router.RegisterModuleFactories(bot.ModuleDeps{
+		DB:       db,
+		SDP:      sdpSvc,
+		RepStore: store.NewSupportRepStore(db),
+		PerPage:  cfg.RequestsPerPage,
+		Logger:   logger,
+	}, bot.DefaultModules()...)
 
 	opts := []tgbot.Option{
 		tgbot.WithDefaultHandler(router.DefaultHandler),

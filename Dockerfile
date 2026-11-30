@@ -23,6 +23,7 @@ RUN apk add --no-cache ca-certificates tzdata && \
 COPY --from=builder /out/bot /usr/local/bin/bot
 COPY --from=builder /out/sync-groups /usr/local/bin/sync-groups
 COPY --from=builder --chown=botuser:botuser /src/config.json /app/config.json
+COPY --from=builder --chown=botuser:botuser /src/config.schema.json /app/config.schema.json
 
 USER botuser
 WORKDIR /app

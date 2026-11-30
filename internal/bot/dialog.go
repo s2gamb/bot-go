@@ -19,6 +19,13 @@ type PendingDialog struct {
 	Filter        sdp.FilterKind
 	Page          int
 	TaskPage      int
+	RefKind       sdp.TimelineKind
+	RefID         string
+	Public        bool
+	Draft         string
+	ReplyTo       []string
+	ReplyCC       []string
+	ReplySubject  string
 	ChatID        int64
 	EditMessageID int
 	ExpiresAt     time.Time

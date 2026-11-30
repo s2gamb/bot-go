@@ -18,7 +18,36 @@ import (
 
 const attachmentsActionID = ActionRouteAttachments
 
-var _ DetailActionProvider = (*AttachmentsProvider)(nil)
+var (
+	_ Module               = (*AttachmentsProvider)(nil)
+	_ DetailActionProvider = (*AttachmentsProvider)(nil)
+	_ UIConfigurable       = (*AttachmentsProvider)(nil)
+	_ ModuleGate           = (*AttachmentsProvider)(nil)
+)
+
+func init() {
+	config.RegisterModuleConfigSpec(config.ModuleConfigSpec{
+		Name: config.ModuleFiles,
+		Screens: []config.ScreenSpec{
+			{
+				Screen:         config.ScreenFileList,
+				AllowedActions: []string{config.ActionDownloadAll},
+				DefaultGrid:    [][]string{{config.ActionDownloadAll}},
+				ParentActions: map[string][]string{
+					config.ScreenTicketDetail:       {config.ActionFiles},
+					config.ScreenTaskDetail:         {config.ActionFiles},
+					config.ScreenConversationDetail: {config.ActionFiles},
+					config.ScreenResolutionDetail:   {config.ActionFiles},
+				},
+			},
+		},
+	})
+}
+
+// AttachmentsModule constructs an AttachmentsProvider from shared ModuleDeps.
+func AttachmentsModule(deps ModuleDeps) Module {
+	return NewAttachmentsProvider(deps.SDP, deps.PerPage, deps.Logger)
+}
 
 // AttachmentsProvider implements DetailActionProvider for browsing and downloading
 // ticket attachments and inline description images ("a:att:<ticketID>:<filter>:<page>[:<sub>]").
@@ -66,10 +95,18 @@ func (p *AttachmentsProvider) ID() string {
 	return attachmentsActionID
 }
 
+// Enabled reports whether the Attachments module is enabled in ui.
+func (p *AttachmentsProvider) Enabled(ui *config.UIConfig) bool {
+	if ui == nil {
+		return true
+	}
+	return ui.Features.FilesEnabled
+}
+
 // TicketButtons dynamically exposes "📎 Files (N)" on Ticket Detail only when the ticket
 // has at least one attachment or downloadable inline image (zero extra API calls).
 func (p *AttachmentsProvider) TicketButtons(bc TicketButtonContext) map[string]models.InlineKeyboardButton {
-	if bc.Req == nil || bc.Req.ID == "" || !p.uiConfig().Features.AttachmentsEnabled {
+	if bc.Req == nil || bc.Req.ID == "" || !p.uiConfig().Features.FilesEnabled {
 		return nil
 	}
 	items := CollectRequestMediaItems(bc.Req, p.sdp.BaseURL())
@@ -77,8 +114,8 @@ func (p *AttachmentsProvider) TicketButtons(bc TicketButtonContext) map[string]m
 		return nil
 	}
 	return map[string]models.InlineKeyboardButton{
-		config.ActionAttachments: {
-			Text:         fmt.Sprintf("📎 Files (%d)", len(items)),
+		config.ActionFiles: {
+			Text:         fmt.Sprintf("Files (%d)", len(items)),
 			CallbackData: EncodeActionCallback(p.ID(), bc.Req.ID, bc.Filter, bc.Page),
 		},
 	}
@@ -86,7 +123,7 @@ func (p *AttachmentsProvider) TicketButtons(bc TicketButtonContext) map[string]m
 
 // Handle dispatches picker pagination, single attachment/image downloads, and Download All.
 func (p *AttachmentsProvider) Handle(ctx context.Context, ac *ActionContext) {
-	if !p.uiConfig().Features.AttachmentsEnabled {
+	if !p.uiConfig().Features.FilesEnabled {
 		p.answerDisabled(ctx, ac)
 		return
 	}
@@ -194,7 +231,7 @@ func (p *AttachmentsProvider) renderPicker(ctx context.Context, ac *ActionContex
 			return EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("p:%d", effPage))
 		},
 		BackCB:    EncodeDetailCallback(ac.TicketID, ac.Filter, ac.Page),
-		BackLabel: ui.Label(config.ScreenAttachmentList, config.LabelKeyBack, "« Back to Ticket"),
+		BackLabel: ui.Label(config.ScreenFileList, config.LabelKeyBack, "« Back to Ticket"),
 	})
 
 	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
@@ -288,76 +325,33 @@ func (p *AttachmentsProvider) downloadBatch(ctx context.Context, ac *ActionConte
 
 	items := CollectRequestMediaItems(req, p.sdp.BaseURL())
 	batch := BatchItemsForDownloadAll(items, attPage, p.perPage)
-	for _, item := range batch {
-		if item.Kind == MediaKindInlineImage {
-			if !p.deliverTicketInlineImage(ctx, ac, item.InlineImage) {
-				return
-			}
-		} else {
-			if !p.deliverTicketAttachment(ctx, ac, item.Attachment) {
-				return
-			}
-		}
-	}
+	p.deliverTicketItems(ctx, ac, batch)
 }
 
-// deliverTicketAttachment downloads and sends a single request attachment; returns false only on auth error.
-func (p *AttachmentsProvider) deliverTicketAttachment(ctx context.Context, ac *ActionContext, att sdpapi.Attachment) bool {
-	ui := p.uiConfig()
-	label := MediaItemShortName(MediaItem{Kind: MediaKindAttachment, Attachment: att})
-	file, err := p.sdp.DownloadRequestAttachment(ctx, ac.Token, ac.TicketID, att)
-	if err != nil {
-		HandleMediaDownloadError(
-			ctx,
-			ac.Bot,
-			ac.ChatID,
-			ui,
-			label,
-			p.sdp.TicketWebURL(ac.TicketID),
-			err,
-			ac.HandleSDPErr,
-			p.logger,
-		)
-		return !sdp.IsAuthError(err)
-	}
-
-	icon := attachmentEmoji(file.Filename, file.ContentType)
-	caption := FormatMediaCaption(icon, file.Filename, "Ticket #"+ac.TicketID)
-	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
-		p.logger.Error("failed to send ticket attachment to telegram", "ticket_id", ac.TicketID, "filename", file.Filename, "err", err)
-	}
-	return true
+func (p *AttachmentsProvider) deliverTicketAttachment(ctx context.Context, ac *ActionContext, att sdpapi.Attachment) {
+	p.deliverTicketItems(ctx, ac, []MediaItem{{Kind: MediaKindAttachment, Attachment: att}})
 }
 
-// deliverTicketInlineImage downloads and sends a single inline HTML image; returns false only on auth error.
-func (p *AttachmentsProvider) deliverTicketInlineImage(ctx context.Context, ac *ActionContext, img format.InlineImage) bool {
-	ui := p.uiConfig()
-	label := MediaItemShortName(MediaItem{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img})
-	file, err := p.sdp.DownloadInlineImage(ctx, ac.Token, img.Src, img.Index)
-	if err != nil {
-		HandleMediaDownloadError(
-			ctx,
-			ac.Bot,
-			ac.ChatID,
-			ui,
-			label,
-			p.sdp.TicketWebURL(ac.TicketID),
-			err,
-			ac.HandleSDPErr,
-			p.logger,
-		)
-		return !sdp.IsAuthError(err)
-	}
+func (p *AttachmentsProvider) deliverTicketInlineImage(ctx context.Context, ac *ActionContext, img format.InlineImage) {
+	p.deliverTicketItems(ctx, ac, []MediaItem{{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img}})
+}
 
-	display := fmt.Sprintf("Inline Image #%d", img.Index)
-	if img.Alt != "" {
-		display = fmt.Sprintf("Inline Image #%d (%s)", img.Index, img.Alt)
-	}
-	caption := FormatMediaCaption("🖼", display, "Ticket #"+ac.TicketID)
-	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
-		p.logger.Error("failed to send ticket inline image to telegram", "ticket_id", ac.TicketID, "index", img.Index, "err", err)
-	}
-	return true
+func (p *AttachmentsProvider) deliverTicketItems(ctx context.Context, ac *ActionContext, items []MediaItem) {
+	DeliverMediaItems(
+		ctx,
+		ac,
+		p.uiConfig(),
+		items,
+		"Ticket #"+ac.TicketID,
+		p.sdp.TicketWebURL(ac.TicketID),
+		func(dlCtx context.Context, item MediaItem) (*sdp.DownloadedFile, error) {
+			if item.Kind == MediaKindInlineImage {
+				return p.sdp.DownloadInlineImage(dlCtx, ac.Token, item.InlineImage.Src, item.ImageIndex)
+			}
+			return p.sdp.DownloadRequestAttachment(dlCtx, ac.Token, ac.TicketID, item.Attachment)
+		},
+		p.logger,
+	)
 }
 
 func (p *AttachmentsProvider) sendMissingNotice(ctx context.Context, ac *ActionContext, label string) {

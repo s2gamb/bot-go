@@ -1,12 +1,15 @@
 {
-  "ticket_statuses": [
-    { "id": "3", "emoji": "📅" },
-    { "id": "301", "emoji": "💻" },
-    { "id": "601", "emoji": "" },
-    { "name": "Ожидание информации", "emoji": ""},
-    { "name": "Тестирование", "emoji": "🧪" },
-    { "name": "На согласовании", "emoji": "📝" }
-  ],
+  "$schema": "./config.schema.json",
+  "statuses": {
+    "tickets": [
+      { "id": "3", "emoji": "📅" },
+      { "id": "301", "emoji": "💻" },
+      { "id": "601", "emoji": "" },
+      { "name": "Ожидание информации", "emoji": "" },
+      { "name": "Тестирование", "emoji": "🧪" },
+      { "name": "На согласовании", "emoji": "📝" }
+    ]
+  },
   "templates": {
     "301": {
       "fields": [
@@ -17,99 +20,131 @@
       ]
     }
   },
-  "features": {
+  "core": {
     "ticket_list": {
       "filters": ["my", "un", "grp"],
       "default_filter": "my",
       "bucket_pages": 8,
-      "cache_ttl_seconds": 90
+      "cache_ttl_seconds": 90,
+      "layout": [
+        ["add_ticket"]
+      ]
     },
+    "ticket_detail": {
+      "layout": [
+        ["assign_me", "edit"],
+        ["tasks"],
+        ["conversation"],
+        ["files"],
+        ["resolution"]
+      ]
+    }
+  },
+  "modules": {
     "ticket_create": {
       "enabled": true
     },
     "ticket_edit": {
       "enabled": true,
-      "assign_me": true,
-      "edit_status": true,
-      "edit_technician": true
+      "capabilities": {
+        "assign_me": true,
+        "edit_status": true,
+        "edit_technician": true
+      },
+      "flows": {
+        "assign_me_confirm": false,
+        "allow_unassign": true
+      },
+      "layouts": {
+        "ticket_edit": [
+          ["status", "technician"]
+        ]
+      }
     },
     "tasks": {
       "enabled": true,
-      "create": true,
-      "mark_done": true,
-      "edit_status": true,
-      "edit_owner": true,
-      "edit_description": true,
-      "delete": true
+      "cache_ttl_seconds": 0,
+      "capabilities": {
+        "create": true,
+        "mark_done": true,
+        "edit_status": true,
+        "edit_owner": true,
+        "edit_description": true,
+        "delete": true
+      },
+      "flows": {
+        "mark_done_require_description": true,
+        "delete_confirm": true,
+        "after_create": "task_detail"
+      },
+      "layouts": {
+        "task_list": [
+          ["add"]
+        ],
+        "task_detail": [
+          ["mark_done"],
+          ["files"],
+          ["edit"],
+          ["delete"]
+        ],
+        "task_edit": [
+          ["owner"],
+          ["status"],
+          ["description"]
+        ]
+      }
     },
-    "attachments": {
-      "enabled": true
-    },
-    "notes": {
+    "conversation": {
       "enabled": true,
-      "add_note": true,
-      "reply": true
+      "cache_ttl_seconds": 0,
+      "capabilities": {
+        "add_note": true,
+        "reply": true
+      },
+      "flows": {
+        "default_visibility": "private",
+        "confirm_reply": true,
+        "reply_id_delimiter": "^@"
+      },
+      "layouts": {
+        "conversation_list": [
+          ["add_note"],
+          ["reply"]
+        ],
+        "conversation_detail": [
+          ["files"],
+          ["reply"]
+        ]
+      }
+    },
+    "files": {
+      "enabled": true,
+      "cache_ttl_seconds": 0,
+      "layouts": {
+        "file_list": [
+          ["download_all"]
+        ]
+      }
     },
     "resolution": {
       "enabled": true,
-      "edit": true
+      "cache_ttl_seconds": 0,
+      "capabilities": {
+        "edit": true
+      },
+      "flows": {
+        "transition_status": "",
+        "confirm_resolve": true
+      },
+      "layouts": {
+        "resolution_detail": [
+          ["files"],
+          ["edit", "resolve"]
+        ]
+      }
     }
   },
-  "flows": {
-    "tasks": {
-      "mark_done_require_description": true,
-      "delete_confirm": true,
-      "after_create": "task_detail"
-    },
-    "ticket_edit": {
-      "assign_me_confirm": false,
-      "allow_unassign": true
-    },
-    "notes": {
-      "default_visibility": "private"
-    },
-    "resolution": {
-      "transition_status": "",
-      "confirm_resolve": true
-    }
-  },
-  "layouts": {
-    "ticket_list": [
-      ["add_ticket"]
-    ],
-    "ticket_detail": [
-      ["assign_me", "edit"],
-      ["tasks", "notes"],
-      ["attachments", "resolution"]
-    ],
-    "ticket_edit": [
-      ["status", "technician"]
-    ],
-    "task_list": [
-      ["add"]
-    ],
-    "task_detail": [
-      ["mark_done"],
-      ["attachments"],
-      ["edit"],
-      ["delete"]
-    ],
-    "task_edit": [
-      ["owner"],
-      ["status"],
-      ["description"]
-    ],
-    "attachment_list": [
-      ["download_all"]
-    ],
-    "note_list": [
-      ["add_note", "reply"]
-    ],
-    "resolution_detail": [
-      ["edit", "resolve"]
-    ],
-    "labels": {
-      "filter.my": "На мне весящие заявки"
-    }
+  "labels": {
+    "filter.my": "На мне весящие заявки"
   }
 }

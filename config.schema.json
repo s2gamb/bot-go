@@ -1,0 +1,381 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/s2gamb/bot-go/config.schema.json",
+  "title": "bot-go Configuration Standard (v1)",
+  "description": "Formal configuration schema for SupportCenter Plus Telegram Bot (bot-go), separating core host views from self-contained pluggable modules.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema path or URI (e.g. \"./config.schema.json\") for IDE validation and autocomplete."
+    },
+    "statuses": {
+      "type": "object",
+      "description": "Optional ticket and task status overrides layered on top of /api/v3/statuses synchronization.",
+      "additionalProperties": false,
+      "properties": {
+        "tickets": {
+          "type": "array",
+          "description": "Optional ticket status overrides or standalone entries.",
+          "items": { "$ref": "#/$defs/ticketStatus" }
+        },
+        "tasks": {
+          "type": "object",
+          "description": "Optional task lifecycle status names and selectable status options.",
+          "additionalProperties": false,
+          "properties": {
+            "initial": { "type": "string" },
+            "completed": { "type": "string" },
+            "options": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/taskStatusOption" }
+            }
+          }
+        }
+      }
+    },
+    "templates": {
+      "type": "object",
+      "description": "Per-SDP-template field display definitions and optional ticket_detail layout overrides, keyed by SDP template ID.",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "$ref": "#/$defs/templateConfig" }
+    },
+    "core": {
+      "type": "object",
+      "description": "Built-in host screens (ticket_list and ticket_detail).",
+      "additionalProperties": false,
+      "properties": {
+        "ticket_list": {
+          "type": "object",
+          "description": "Ticket List filters, bucket caching, and Zone 3 action layout.",
+          "additionalProperties": false,
+          "properties": {
+            "filters": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": ["my", "un", "grp"]
+              }
+            },
+            "default_filter": {
+              "type": "string",
+              "enum": ["my", "un", "grp"]
+            },
+            "bucket_pages": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 8
+            },
+            "cache_ttl_seconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600,
+              "default": 90,
+              "description": "Per-user ticket list bucket session TTL in seconds (0 disables caching)."
+            },
+            "layout": {
+              "$ref": "#/$defs/actionGrid",
+              "description": "Zone 3 action grid for ticket_list (allowed: add_ticket)."
+            }
+          }
+        },
+        "ticket_detail": {
+          "type": "object",
+          "description": "Ticket Detail Zone 3 action layout.",
+          "additionalProperties": false,
+          "properties": {
+            "layout": {
+              "$ref": "#/$defs/actionGrid",
+              "description": "Zone 3 action grid for ticket_detail (allowed: assign_me, edit, status, technician, tasks, conversation, files, resolution)."
+            }
+          }
+        }
+      }
+    },
+    "modules": {
+      "type": "object",
+      "description": "Self-contained configuration per pluggable module. Every module obeys the 5-field ModuleEnvelope contract.",
+      "properties": {
+        "ticket_create": { "$ref": "#/$defs/moduleTicketCreate" },
+        "ticket_edit": { "$ref": "#/$defs/moduleTicketEdit" },
+        "tasks": { "$ref": "#/$defs/moduleTasks" },
+        "conversation": { "$ref": "#/$defs/moduleConversation" },
+        "files": { "$ref": "#/$defs/moduleFiles" },
+        "resolution": { "$ref": "#/$defs/moduleResolution" }
+      },
+      "additionalProperties": { "$ref": "#/$defs/moduleEnvelopeGeneric" }
+    },
+    "labels": {
+      "type": "object",
+      "description": "Optional UI button and filter label overrides keyed by \"<screen>.<action>\", \"<action>\", or \"filter.<code>\".",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "$defs": {
+    "actionGrid": {
+      "type": "array",
+      "description": "2D array of button rows; each element is a canonical action ID.",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "cacheTTLSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3600,
+      "default": 0,
+      "description": "Module cache TTL in seconds. Defaults to 0 (disabled; live SDP reads)."
+    },
+    "ticketStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string", "maxLength": 12 },
+        "name": { "type": "string" },
+        "internal_name": { "type": "string" },
+        "emoji": { "type": "string" },
+        "terminal": { "type": "boolean" },
+        "selectable": { "type": "boolean" }
+      }
+    },
+    "taskStatusOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "code": { "type": "string", "maxLength": 12 },
+        "name": { "type": "string", "minLength": 1 },
+        "emoji": { "type": "string" },
+        "terminal": { "type": "boolean" }
+      }
+    },
+    "templateConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["field"],
+            "properties": {
+              "field": { "type": "string", "minLength": 1 },
+              "label": { "type": "string" }
+            }
+          }
+        },
+        "layout": {
+          "$ref": "#/$defs/actionGrid",
+          "description": "Optional per-template override for the ticket_detail Zone 3 action grid."
+        }
+      }
+    },
+    "moduleEnvelopeGeneric": {
+      "type": "object",
+      "description": "Universal 5-field ModuleEnvelope for custom pluggable modules registered via RegisterModuleConfigSpec.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cache_ttl_seconds": { "$ref": "#/$defs/cacheTTLSeconds" },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        },
+        "flows": { "type": "object" },
+        "layouts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/actionGrid" }
+        }
+      }
+    },
+    "moduleTicketCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cache_ttl_seconds": { "$ref": "#/$defs/cacheTTLSeconds" },
+        "capabilities": { "type": "object", "additionalProperties": false },
+        "flows": { "type": "object", "additionalProperties": false },
+        "layouts": { "type": "object", "additionalProperties": false }
+      }
+    },
+    "moduleTicketEdit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cache_ttl_seconds": { "$ref": "#/$defs/cacheTTLSeconds" },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "assign_me": { "type": "boolean", "default": true },
+            "edit_status": { "type": "boolean", "default": true },
+            "edit_technician": { "type": "boolean", "default": true }
+          }
+        },
+        "flows": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "assign_me_confirm": { "type": "boolean", "default": false },
+            "allow_unassign": { "type": "boolean", "default": true }
+          }
+        },
+        "layouts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ticket_edit": { "$ref": "#/$defs/actionGrid" }
+          }
+        }
+      }
+    },
+    "moduleTasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cache_ttl_seconds": { "$ref": "#/$defs/cacheTTLSeconds" },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "create": { "type": "boolean", "default": true },
+            "mark_done": { "type": "boolean", "default": true },
+            "edit_status": { "type": "boolean", "default": true },
+            "edit_owner": { "type": "boolean", "default": true },
+            "edit_description": { "type": "boolean", "default": true },
+            "delete": { "type": "boolean", "default": true }
+          }
+        },
+        "flows": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mark_done_require_description": { "type": "boolean", "default": true },
+            "delete_confirm": { "type": "boolean", "default": true },
+            "after_create": {
+              "type": "string",
+              "enum": ["task_detail", "task_list"],
+              "default": "task_detail"
+            }
+          }
+        },
+        "layouts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "task_list": { "$ref": "#/$defs/actionGrid" },
+            "task_detail": { "$ref": "#/$defs/actionGrid" },
+            "task_edit": { "$ref": "#/$defs/actionGrid" }
+          }
+        }
+      }
+    },
+    "moduleConversation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cache_ttl_seconds": { "$ref": "#/$defs/cacheTTLSeconds" },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "add_note": { "type": "boolean", "default": true },
+            "reply": { "type": "boolean", "default": true }
+          }
+        },
+        "flows": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default_visibility": {
+              "type": "string",
+              "enum": ["private", "public"],
+              "default": "private"
+            },
+            "confirm_reply": { "type": "boolean", "default": true },
+            "reply_id_delimiter": {
+              "type": "string",
+              "minLength": 1,
+              "default": "##",
+              "description": "SupportCenter mail-threading delimiter (e.g. \"##\" or \"^@\")."
+            }
+          }
+        },
+        "layouts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "conversation_list": { "$ref": "#/$defs/actionGrid" },
+            "conversation_detail": { "$ref": "#/$defs/actionGrid" }
+          }
+        }
+      }
+    },
+    "moduleFiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cache_ttl_seconds": { "$ref": "#/$defs/cacheTTLSeconds" },
+        "capabilities": { "type": "object", "additionalProperties": false },
+        "flows": { "type": "object", "additionalProperties": false },
+        "layouts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "file_list": { "$ref": "#/$defs/actionGrid" }
+          }
+        }
+      }
+    },
+    "moduleResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cache_ttl_seconds": { "$ref": "#/$defs/cacheTTLSeconds" },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "edit": { "type": "boolean", "default": true }
+          }
+        },
+        "flows": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "transition_status": { "type": "string", "default": "" },
+            "confirm_resolve": { "type": "boolean", "default": true }
+          }
+        },
+        "layouts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "resolution_detail": { "$ref": "#/$defs/actionGrid" }
+          }
+        }
+      }
+    }
+  }
+}
