@@ -36,6 +36,7 @@ bot-go/
 │   ├── config/
 │   │   ├── config.go            # Environment variable configuration & validation
 │   │   ├── instance.go          # Single-file config.json parser & synced StatusRegistry builder
+│   │   ├── screens.go           # Self-registering ScreenSpec catalog & dynamic layouts JSON codec
 │   │   └── ui.go                # Declarative features, flows, screen action grids & label overrides
 │   ├── crypto/
 │   │   └── aesgcm.go            # AES-256-GCM authenticated encryption for stored tokens
@@ -52,7 +53,8 @@ bot-go/
 │   │   ├── filters.go           # Ticket list filter presets -> sdp.ListOptions / SearchCriterion
 │   │   └── statuses.go          # StatusRegistry, emoji inference, compact status picker codes
 │   ├── bot/
-│   │   ├── router.go            # DM-only & auth middleware, command/callback/text dispatch & media close
+│   │   ├── router.go            # DM-only & auth middleware, module registration & media close
+│   │   ├── module.go            # Plug-and-play Module, ModuleFactory, UIConfigurable & ModuleGate
 │   │   ├── menu.go              # Universal 4-zone grid compiler, paginator & EditOrSendMessage
 │   │   ├── callback.go          # Compact stateless callback_data codecs (<= 64 bytes)
 │   │   ├── dialog.go            # Ephemeral TTL-backed PendingDialog state for text inputs
@@ -166,16 +168,19 @@ Optional `ticket_statuses` entries in `config.json` match synced statuses by `id
 
 ```json
 {
-  "ticket_statuses": [
-    { "id": "301", "emoji": "💻" },
-    { "id": "601", "emoji": "🟡", "selectable": true }
-  ],
-  "task_statuses": {
-    "initial": "Open",
-    "completed": "Resolved",
-    "options": [
-      { "code": "op", "name": "Open", "emoji": "🟢" }
-    ]
+  "$schema": "./config.schema.json",
+  "statuses": {
+    "tickets": [
+      { "id": "301", "emoji": "💻" },
+      { "id": "601", "emoji": "🟡", "selectable": true }
+    ],
+    "tasks": {
+      "initial": "Open",
+      "completed": "Resolved",
+      "options": [
+        { "code": "op", "name": "Open", "emoji": "🟢" }
+      ]
+    }
   },
   "templates": {
     "301": {
@@ -183,101 +188,126 @@ Optional `ticket_statuses` entries in `config.json` match synced statuses by `id
       "fields": [
         { "field": "udf_sline_2102", "label": "Link" }
       ],
-      "ticket_detail_layout": [
+      "layout": [
         ["assign_me", "tasks"]
       ]
     }
   },
-  "features": {
+  "core": {
     "ticket_list": {
       "filters": ["my", "un", "grp"],
       "default_filter": "my",
       "bucket_pages": 8,
-      "cache_ttl_seconds": 90
+      "cache_ttl_seconds": 90,
+      "layout": [["add_ticket"]]
     },
+    "ticket_detail": {
+      "layout": [
+        ["assign_me", "edit"],
+        ["tasks"],
+        ["conversation"],
+        ["files"],
+        ["resolution"]
+      ]
+    }
+  },
+  "modules": {
     "ticket_create": { "enabled": true },
     "ticket_edit": {
       "enabled": true,
-      "assign_me": true,
-      "edit_status": true,
-      "edit_technician": true
+      "capabilities": {
+        "assign_me": true,
+        "edit_status": true,
+        "edit_technician": true
+      },
+      "flows": {
+        "assign_me_confirm": false,
+        "allow_unassign": true
+      },
+      "layouts": {
+        "ticket_edit": [["status", "technician"]]
+      }
     },
     "tasks": {
       "enabled": true,
-      "create": true,
-      "mark_done": true,
-      "edit_status": true,
-      "edit_owner": true,
-      "edit_description": true,
-      "delete": true
+      "cache_ttl_seconds": 0,
+      "capabilities": {
+        "create": true,
+        "mark_done": true,
+        "edit_status": true,
+        "edit_owner": true,
+        "edit_description": true,
+        "delete": true
+      },
+      "flows": {
+        "mark_done_require_description": true,
+        "delete_confirm": true,
+        "after_create": "task_detail"
+      },
+      "layouts": {
+        "task_list": [["add"]],
+        "task_detail": [
+          ["mark_done"],
+          ["files"],
+          ["edit"],
+          ["delete"]
+        ],
+        "task_edit": [
+          ["owner"],
+          ["status"],
+          ["description"]
+        ]
+      }
     },
-    "attachments": {
-      "enabled": true
-    },
-    "notes": {
+    "conversation": {
       "enabled": true,
-      "add_note": true,
-      "reply": true
+      "cache_ttl_seconds": 0,
+      "capabilities": {
+        "add_note": true,
+        "reply": true
+      },
+      "flows": {
+        "default_visibility": "private",
+        "confirm_reply": true,
+        "reply_id_delimiter": "^@"
+      },
+      "layouts": {
+        "conversation_list": [["add_note"], ["reply"]],
+        "conversation_detail": [["files"], ["reply"]]
+      }
+    },
+    "files": {
+      "enabled": true,
+      "cache_ttl_seconds": 0,
+      "layouts": {
+        "file_list": [["download_all"]]
+      }
     },
     "resolution": {
       "enabled": true,
-      "edit": true
+      "cache_ttl_seconds": 0,
+      "capabilities": {
+        "edit": true
+      },
+      "flows": {
+        "transition_status": "",
+        "confirm_resolve": true
+      },
+      "layouts": {
+        "resolution_detail": [["files"], ["edit", "resolve"]]
+      }
     }
   },
-  "flows": {
-    "tasks": {
-      "mark_done_require_description": true,
-      "delete_confirm": true,
-      "after_create": "task_detail"
-    },
-    "ticket_edit": {
-      "assign_me_confirm": false,
-      "allow_unassign": true
-    },
-    "notes": {
-      "default_visibility": "private",
-      "confirm_reply": true,
-      "reply_id_delimiter": "^@"
-    },
-    "resolution": {
-      "transition_status": "",
-      "confirm_resolve": true
-    }
-  },
-  "layouts": {
-    "ticket_list": [["add_ticket"]],
-    "ticket_detail": [
-      ["assign_me", "edit"],
-      ["tasks", "notes"],
-      ["attachments", "resolution"]
-    ],
-    "ticket_edit": [["status", "technician"]],
-    "task_list": [["add"]],
-    "task_detail": [
-      ["mark_done"],
-      ["attachments"],
-      ["edit"],
-      ["delete"]
-    ],
-    "task_edit": [
-      ["owner"],
-      ["status"],
-      ["description"]
-    ],
-    "attachment_list": [["download_all"]],
-    "note_list": [["add_note", "reply"]],
-    "note_detail": [["attachments"], ["reply"]],
-    "resolution_detail": [["edit", "resolve"]],
-    "labels": {
-      "tasks": "Tasks",
-      "ticket_detail.mark_done": "Complete",
-      "filter.my": "My Open Tickets"
-    }
+  "labels": {
+    "tasks": "Tasks",
+    "task_detail.mark_done": "Complete",
+    "filter.my": "My Open Tickets"
   }
 }
 ```
 
-> **Defense in Depth**: Disabling a capability under `features` hides its button from `BuildActionGrid` **and** blocks direct/stale callback execution in the corresponding handler.
+> **Normative Standard**: See [CONFIG.md](./CONFIG.md) and [config.schema.json](./config.schema.json) for the full `config.json` v1 specification, 5-field `ModuleEnvelope` rules, and module authoring checklist.
+> **Defense in Depth**: Disabling a module or capability under `modules.<name>` hides its button from `BuildActionGrid` **and** blocks direct/stale callback execution in the corresponding handler.
 
 ---
 
@@ -296,15 +326,15 @@ Every inline-keyboard screen renders top-to-bottom using the same four zones:
 | Screen Key | Route Prefix | Default Zone 3 Grid | Allowed Action IDs | Zone 4 Footer |
 | :--- | :---: | :--- | :--- | :--- |
 | `ticket_list` | `l:` / `fp:` / `c:` | `[["add_ticket"]]` | `add_ticket` | `[ Filter: <Name> ▾ ] [ Refresh • ]` |
-| `ticket_detail` | `d:` / `a:` | `[["assign_me", "edit"], ["tasks", "notes"], ["attachments", "resolution"]]` | `assign_me`, `edit`, `status`, `technician`, `tasks`, `attachments`, `notes`, `resolution` | `[ Refresh • ] [ « Back to List ]` |
+| `ticket_detail` | `d:` / `a:` | `[["assign_me", "edit"], ["tasks"], ["conversation"], ["files"], ["resolution"]]` | `assign_me`, `edit`, `status`, `technician`, `tasks`, `conversation`, `files`, `resolution` | `[ Refresh • ] [ « Back to List ]` |
 | `ticket_edit` *(v2)* | `a:edt:` | `[["status", "technician"]]` | `status`, `technician` | `[ « Back to Ticket ]` |
 | `task_list` | `a:tsk:` | `[["add"]]` | `add` | `[ Refresh • ] [ « Back to Ticket ]` |
-| `task_detail` | `a:tsk:` | `[["mark_done"], ["attachments"], ["edit"], ["delete"]]` | `mark_done`, `attachments`, `edit`, `status`, `owner`, `description`, `delete` | `[ Refresh • ] [ « Back to Tasks ]` + `[ « Back to Ticket ]` |
+| `task_detail` | `a:tsk:` | `[["mark_done"], ["files"], ["edit"], ["delete"]]` | `mark_done`, `files`, `edit`, `status`, `owner`, `description`, `delete` | `[ Refresh • ] [ « Back to Tasks ]` + `[ « Back to Ticket ]` |
 | `task_edit` | `a:tsk:` | `[["owner"], ["status"], ["description"]]` | `owner`, `status`, `description`, `delete` | `[ « Back to Task ]` |
-| `attachment_list` | `a:att:` / `a:tsk:` / `a:nts:` | `[["download_all"]]` | `download_all` | `[ Refresh • ] [ « Back ... ]` |
-| `note_list` | `a:nts:` | `[["add_note", "reply"]]` | `add_note`, `reply` | `[ Refresh • ] [ « Back to Ticket ]` |
-| `note_detail` | `a:nts:` | `[["attachments"], ["reply"]]` | `attachments`, `reply` | `[ « Back to Notes ] [ « Back to Ticket ]` |
-| `resolution_detail` *(v2)* | `a:res:` | `[["attachments"], ["edit", "resolve"]]` | `attachments`, `edit`, `resolve` | `[ Refresh • ] [ « Back to Ticket ]` |
+| `file_list` | `a:att:` / `a:tsk:` / `a:nts:` | `[["download_all"]]` | `download_all` | `[ Refresh • ] [ « Back ... ]` |
+| `conversation_list` | `a:nts:` | `[["add_note"], ["reply"]]` | `add_note`, `reply` | `[ Refresh • ] [ « Back to Ticket ]` |
+| `conversation_detail` | `a:nts:` | `[["files"], ["reply"]]` | `files`, `reply` | `[ Refresh • ] [ « Back to Conversation ]` + `[ « Back to Ticket ]` |
+| `resolution_detail` *(v2)* | `a:res:` | `[["files"], ["edit", "resolve"]]` | `files`, `edit`, `resolve` | `[ Refresh • ] [ « Back to Ticket ]` |
 
 ### 6.3 Stateless Callback Wire Protocol (`<= 64` Bytes)
 
@@ -344,18 +374,27 @@ Every inline-keyboard screen renders top-to-bottom using the same four zones:
 - **4-Zone Inline Picker (`ScreenAttachmentList`)**: Paginated per-item download buttons (`🖼`, `📕`, `📄`, `🗜`, `📎`), paginator row, `[ 📥 Download All (N) ]` (bounded to 10 items per batch to avoid Telegram flood limits), and contextual `« Back` navigation.
 - **Bounded Per-Technician Downloads & Smart Delivery**: Downloads execute with the technician's personal `authtoken`, strictly scoped to `SDP_BASE_URL` and capped at `50 MB` (`io.LimitReader`). Raster images (`jpeg`/`png`/`webp` `<= 10 MB` with valid aspect ratio `<= 20:1`) use `SendPhoto` (automatically falling back to `SendDocument` if Telegram rejects image dimensions), while all other files `<= 50 MB` use `SendDocument`. Every delivered media message carries a stateless `[ 🗑 Close ]` (`mc`) button that calls `DeleteMessage` (gracefully stripping stale markup if the message is `> 48h` old) while leaving the active SPA message intact.
 
-### 7.5 Notes & Conversations (`a:nts:`)
-- **Exposed `ticket_detail` Button**: `notes` (`💬 Notes`, or `💬 Notes •` when `req.HasNotes` is true).
-- **Unified Timeline (`ScreenNoteList`)**: Fetches `/notes` and `/conversations` in parallel via `start_index` pagination (up to 300 rows per source, cached per `(user, ticket)` for 60s), drops any duplicate `type="note"` conversations, and sorts newest-first with type badges (`🔒` private note, `🌐` public note, `📧` reply, `📩` customer email, `📨` notification). `Refresh •` (`r:<page>`) clears the ticket's timeline cache and refetches live.
-- **Entry Detail (`ScreenNoteDetail`, `v:<k><id>:<page>`)**: Resolves full note HTML (`GetNote`) or email payload (`GetConversationContent(content_url)` / `GetConversation`), displays author/time/To/CC/Files summary and `[Image #N]` markers, and reuses the shared `📎 Files (N)` attachment picker (`f:` / `fx:` / `fi:` / `fall:`) and `DeliverMediaItems` sender.
+### 7.5 Conversation & Notes (`a:nts:`)
+- **Exposed `ticket_detail` Button**: `notes` (`Conversation`, or `Conversation •` when `req.HasNotes` is true).
+- **Unified Timeline (`ScreenNoteList`)**: Fetches `/notes` and `/conversations` in parallel via `start_index` pagination (up to 300 rows per source; uncached by default with `features.notes.cache_ttl_seconds: 0` so only `ticket_list` caches unless opted in), drops any duplicate `type="note"` conversations, and sorts newest-first with left-aligned type/attachment badges (`🔒`, `🌐`, `📧`, `📩`, `📨`, plus `📎` immediately after the badge when attachments exist). Actions `+ Add Note` and `Reply` render on separate rows without emojis, matching `Tasks`. `Refresh •` (`r:<page>`) clears any active timeline cache and refetches live.
+- **Entry Detail (`ScreenNoteDetail`, `v:<k><id>:<page>`)**: Resolves full note HTML (`GetNote`) or email payload (`GetConversationContent(content_url)` / stateless `/notifications/{id}` fallback when cache is cold), displays author/time/To/CC/Files summary and `[Image #N]` markers, reuses the shared `Files (N)` attachment picker (`f:` / `fx:` / `fi:` / `fall:`) and `DeliverMediaItems` sender, and renders the unified 2-row footer (`[ Refresh • ] [ « Back to Conversation ]` + `[ « Back to Ticket ]`). Non-auth SDP errors preserve `[ « Back to Conversation ]` and `[ « Back to Ticket ]`.
 - **Add Note (`add` / `vis`)**: Text dialog with an inline `🔒 Private ⇄ 🌐 Public` toggle (defaulting to `flows.notes.default_visibility`), deleting the technician's text message and posting `PlainTextToHTML` to `POST /notes`.
 - **Reply to Requester (`rp` / `rp:<k><id>:<page>` / `snd` / `edt`)**: Emails the requester (plus the referenced email's CC list when replying to a specific conversation), formats subjects with `flows.notes.reply_id_delimiter` (e.g., `Re: [Request ID :^@<id>^@] : <subject>`), and displays a `[ ✅ Send ] [ ✏️ Edit ] [ « Cancel ]` confirmation preview when `flows.notes.confirm_reply` is `true`.
 
 ---
 
-## 8. Canonical v2 Module Contracts
+## 8. Plug-and-Play Module Architecture & Planned Modules
 
-New modules plug into `Router` by implementing `DetailActionProvider` (or `ListActionProvider`) and optionally `TextInputProvider`, reusing `BuildActionGrid`, `BuildPaginatorRow`, `BuildStatusPickerKeyboard`, `BuildTechPickerKeyboard`, and `EditOrSendMessage`.
+Feature modules are drop-in units wired through `bot.DefaultModules()` and `Router.RegisterModuleFactories(deps, factories...)` without central switches in `router.go`, `detail_handler.go`, or `ui.go`:
+
+1. **Screen & Action Self-Registration (`config.RegisterScreenSpec`)**: In `init()`, a module declares its owned `Screen` keys, `AllowedActions`, `DefaultGrid`, and any `ParentActions` it contributes to `ticket_detail` or `ticket_list`. `LayoutsConfig` validates `config.json` dynamically against all registered `ScreenSpec`s while still rejecting unknown screen keys or action typos at startup.
+2. **Capability Interfaces (`internal/bot/module.go`)**:
+   - `Module` (`ID() string`) + `ModuleFactory` (`func(ModuleDeps) Module`).
+   - `DetailActionProvider` and/or `ListActionProvider` for buttons and callback handling.
+   - Optional `TextInputProvider` for multi-step text prompts and `/cancel`.
+   - Optional `UIConfigurable` (`SetUIConfig(*config.UIConfig)`), automatically kept in sync whenever `Router.SetUIConfig` or `Router.RegisterModules` is called.
+   - Optional `ModuleGate` (`Enabled(*config.UIConfig) bool`), enforced automatically on button rendering, callback dispatch, and text dialog routing.
+   - Optional `UserCacheClearer` (`ClearUserCache(userID int64)`), automatically invoked on `/start`, `/auth`, `/logout`, and SDP auth errors.
 
 ### 8.1 Ticket Quick Actions & Edit (`ActionRouteTicketEdit = "edt"`)
 - **Exposed `ticket_detail` Buttons**:

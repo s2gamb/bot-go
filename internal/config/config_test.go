@@ -14,21 +14,24 @@ import (
 )
 
 const sampleConfigJSON = `{
-  "ticket_statuses": [
-    { "name": "Open", "emoji": "🟢" },
-    { "name": "In Progress", "emoji": "🔧" },
-    { "name": "Closed", "emoji": "⚫", "terminal": true },
-    { "name": "Cancelled", "emoji": "❌", "terminal": true }
-  ],
-  "task_statuses": {
-    "initial": "Open",
-    "completed": "Completed",
-    "options": [
-      { "code": "op", "name": "Open", "emoji": "🟢" },
-      { "name": "In Progress" },
-      { "code": "cm", "name": "Completed", "emoji": "✅", "terminal": true },
-      { "code": "cl", "name": "Closed" }
-    ]
+  "$schema": "./config.schema.json",
+  "statuses": {
+    "tickets": [
+      { "name": "Open", "emoji": "🟢" },
+      { "name": "In Progress", "emoji": "🔧" },
+      { "name": "Closed", "emoji": "⚫", "terminal": true },
+      { "name": "Cancelled", "emoji": "❌", "terminal": true }
+    ],
+    "tasks": {
+      "initial": "Open",
+      "completed": "Completed",
+      "options": [
+        { "code": "op", "name": "Open", "emoji": "🟢" },
+        { "name": "In Progress" },
+        { "code": "cm", "name": "Completed", "emoji": "✅", "terminal": true },
+        { "code": "cl", "name": "Closed" }
+      ]
+    }
   },
   "templates": {
     "301": {
@@ -37,7 +40,7 @@ const sampleConfigJSON = `{
         { "field": "udf_sline_2102", "label": "Contract" },
         { "field": "udf_sline_2103" }
       ],
-      "ticket_detail_layout": [
+      "layout": [
         ["tasks"]
       ]
     }
@@ -58,24 +61,31 @@ func TestRepositoryConfigJSON_IsValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shipped config.json failed validation: %v", err)
 	}
+	if ic.Schema != "./config.schema.json" {
+		t.Fatalf("expected shipped config.json $schema './config.schema.json', got %q", ic.Schema)
+	}
 	if ic.UIConfig() == nil || len(ic.UIConfig().AllowedFilters()) == 0 {
 		t.Fatal("expected valid UIConfig in shipped config.json")
 	}
 
-	wantTicketDetail := [][]string{{ActionAssignMe, ActionEdit}, {ActionTasks, ActionNotes}, {ActionAttachments, ActionResolution}}
-	wantDetail := [][]string{{ActionMarkDone}, {ActionAttachments}, {ActionEdit}, {ActionDelete}}
+	wantTicketDetail := [][]string{{ActionAssignMe, ActionEdit}, {ActionTasks}, {ActionConversation}, {ActionFiles}, {ActionResolution}}
+	wantDetail := [][]string{{ActionMarkDone}, {ActionFiles}, {ActionEdit}, {ActionDelete}}
 	wantEdit := [][]string{{ActionOwner}, {ActionStatus}, {ActionDescription}}
-	wantAttList := [][]string{{ActionDownloadAll}}
-	wantNoteDetail := [][]string{{ActionAttachments}, {ActionReply}}
+	wantFileList := [][]string{{ActionDownloadAll}}
+	wantConvList := [][]string{{ActionAddNote}, {ActionReply}}
+	wantConvDetail := [][]string{{ActionFiles}, {ActionReply}}
 	for name, ui := range map[string]*UIConfig{
 		"DefaultUIConfig": DefaultUIConfig(),
 		"config.json":     ic.UIConfig(),
 	} {
-		if !ui.Features.AttachmentsEnabled {
-			t.Fatalf("%s expected AttachmentsEnabled=true by default", name)
+		if !ui.Features.FilesEnabled || !ui.ModuleEnabled(ModuleFiles) {
+			t.Fatalf("%s expected FilesEnabled=true by default", name)
 		}
-		if !ui.Flows.NotesConfirmReply {
-			t.Fatalf("%s expected NotesConfirmReply=true by default", name)
+		if !ui.Flows.ConversationConfirmReply {
+			t.Fatalf("%s expected ConversationConfirmReply=true by default", name)
+		}
+		if ui.Features.ConversationCacheTTL != 0 || ui.ModuleCacheTTL(ModuleConversation) != 0 {
+			t.Fatalf("%s expected ConversationCacheTTL=0 (uncached by default), got %v", name, ui.Features.ConversationCacheTTL)
 		}
 		if got := ui.ScreenGrid(ScreenTicketDetail); !reflect.DeepEqual(got, wantTicketDetail) {
 			t.Fatalf("%s ScreenTicketDetail: got %+v, want %+v", name, got, wantTicketDetail)
@@ -86,15 +96,18 @@ func TestRepositoryConfigJSON_IsValid(t *testing.T) {
 		if got := ui.ScreenGrid(ScreenTaskEdit); !reflect.DeepEqual(got, wantEdit) {
 			t.Fatalf("%s ScreenTaskEdit: got %+v, want %+v", name, got, wantEdit)
 		}
-		if got := ui.ScreenGrid(ScreenAttachmentList); !reflect.DeepEqual(got, wantAttList) {
-			t.Fatalf("%s ScreenAttachmentList: got %+v, want %+v", name, got, wantAttList)
+		if got := ui.ScreenGrid(ScreenFileList); !reflect.DeepEqual(got, wantFileList) {
+			t.Fatalf("%s ScreenFileList: got %+v, want %+v", name, got, wantFileList)
 		}
-		if got := ui.ScreenGrid(ScreenNoteDetail); !reflect.DeepEqual(got, wantNoteDetail) {
-			t.Fatalf("%s ScreenNoteDetail: got %+v, want %+v", name, got, wantNoteDetail)
+		if got := ui.ScreenGrid(ScreenConversationList); !reflect.DeepEqual(got, wantConvList) {
+			t.Fatalf("%s ScreenConversationList: got %+v, want %+v", name, got, wantConvList)
+		}
+		if got := ui.ScreenGrid(ScreenConversationDetail); !reflect.DeepEqual(got, wantConvDetail) {
+			t.Fatalf("%s ScreenConversationDetail: got %+v, want %+v", name, got, wantConvDetail)
 		}
 	}
-	if ic.UIConfig().Flows.NotesReplyIDDelimiter != "^@" {
-		t.Fatalf("expected shipped config.json NotesReplyIDDelimiter '^@', got %q", ic.UIConfig().Flows.NotesReplyIDDelimiter)
+	if ic.UIConfig().Flows.ConversationReplyIDDelimiter != "^@" {
+		t.Fatalf("expected shipped config.json ConversationReplyIDDelimiter '^@', got %q", ic.UIConfig().Flows.ConversationReplyIDDelimiter)
 	}
 }
 
@@ -167,11 +180,13 @@ func TestZeroConfigWithSyncedStatuses_And_Overrides(t *testing.T) {
 
 	// 2. Partial override in config.json customizes emoji by ID (including explicit "" to disable emoji) without wiping terminal flag
 	ovCfg, err := ParseInstanceConfig([]byte(`{
-		"ticket_statuses": [
-			{"id": "2", "emoji": ""},
-			{"id": "301", "emoji": "💻"},
-			{"id": "4", "emoji": "🎉"}
-		]
+		"statuses": {
+			"tickets": [
+				{"id": "2", "emoji": ""},
+				{"id": "301", "emoji": "💻"},
+				{"id": "4", "emoji": "🎉"}
+			]
+		}
 	}`))
 	if err != nil {
 		t.Fatalf("ParseInstanceConfig override failed: %v", err)
@@ -191,42 +206,48 @@ func TestZeroConfigWithSyncedStatuses_And_Overrides(t *testing.T) {
 	}
 }
 
-func TestUIConfig_FeaturesFlowsLayouts(t *testing.T) {
+func TestUIConfig_CoreModulesLabels(t *testing.T) {
 	ic, err := ParseInstanceConfig([]byte(`{
-		"features": {
+		"$schema": "./config.schema.json",
+		"core": {
 			"ticket_list": {
 				"filters": ["grp", "my"],
 				"default_filter": "grp",
 				"bucket_pages": 6,
 				"cache_ttl_seconds": 45
-			},
+			}
+		},
+		"modules": {
 			"tasks": {
-				"delete": false
+				"capabilities": {
+					"delete": false
+				},
+				"flows": {
+					"mark_done_require_description": false,
+					"delete_confirm": false,
+					"after_create": "task_list"
+				},
+				"layouts": {
+					"task_detail": [
+						["mark_done", "status"],
+						["owner", "description"]
+					]
+				}
 			},
-			"attachments": {
+			"files": {
 				"enabled": false
-			}
-		},
-		"flows": {
-			"tasks": {
-				"mark_done_require_description": false,
-				"delete_confirm": false,
-				"after_create": "task_list"
 			},
-			"notes": {
-				"default_visibility": "public"
+			"conversation": {
+				"cache_ttl_seconds": 60,
+				"flows": {
+					"default_visibility": "public"
+				}
 			}
 		},
-		"layouts": {
-			"task_detail": [
-				["mark_done", "status"],
-				["owner", "description"]
-			],
-			"labels": {
-				"tasks": "📋 Задачи",
-				"task_detail.mark_done": "✅ Готово",
-				"filter.grp": "Мои группы"
-			}
+		"labels": {
+			"tasks": "📋 Задачи",
+			"task_detail.mark_done": "✅ Готово",
+			"filter.grp": "Мои группы"
 		}
 	}`))
 	if err != nil {
@@ -243,22 +264,28 @@ func TestUIConfig_FeaturesFlowsLayouts(t *testing.T) {
 	if ui.Features.TasksDelete || !ui.Features.TasksCreate {
 		t.Fatalf("unexpected tasks feature flags: %+v", ui.Features)
 	}
-	if ui.Features.AttachmentsEnabled {
-		t.Fatalf("expected AttachmentsEnabled=false when overridden, got true")
+	if ui.ModuleCapability(ModuleTasks, "delete") || !ui.ModuleCapability(ModuleTasks, "create") {
+		t.Fatalf("unexpected ModuleCapability results for tasks")
+	}
+	if ui.Features.FilesEnabled || ui.ModuleEnabled(ModuleFiles) {
+		t.Fatalf("expected FilesEnabled=false when overridden, got true")
+	}
+	if ui.Features.ConversationCacheTTL != 60*time.Second || ui.ModuleCacheTTL(ModuleConversation) != 60*time.Second {
+		t.Fatalf("expected conversation cache_ttl_seconds=60s, got %v", ui.Features.ConversationCacheTTL)
 	}
 	if ui.Flows.TaskMarkDoneRequireDescription || ui.Flows.TaskDeleteConfirm || ui.Flows.TaskAfterCreate != AfterCreateTaskList {
 		t.Fatalf("unexpected tasks flow flags: %+v", ui.Flows)
 	}
-	if ui.Flows.NotesDefaultVisibility != NoteVisibilityPublic {
-		t.Fatalf("expected public note visibility, got %q", ui.Flows.NotesDefaultVisibility)
+	if ui.Flows.ConversationDefaultVisibility != NoteVisibilityPublic {
+		t.Fatalf("expected public note visibility, got %q", ui.Flows.ConversationDefaultVisibility)
 	}
 	if ui.HasScreenAction(ScreenTaskDetail, ActionEdit) || !ui.HasScreenAction(ScreenTaskDetail, ActionStatus) {
 		t.Fatalf("unexpected flattened task_detail grid: %+v", ui.ScreenGrid(ScreenTaskDetail))
 	}
-	if got := ui.Label(ScreenTicketDetail, ActionTasks, "✅ Tasks"); got != "📋 Задачи" {
+	if got := ui.Label(ScreenTicketDetail, ActionTasks, "Tasks"); got != "📋 Задачи" {
 		t.Fatalf("expected global action label override, got %q", got)
 	}
-	if got := ui.Label(ScreenTaskDetail, ActionMarkDone, "✅ Mark as Done"); got != "✅ Готово" {
+	if got := ui.Label(ScreenTaskDetail, ActionMarkDone, "Mark as Done"); got != "✅ Готово" {
 		t.Fatalf("expected screen-scoped label override, got %q", got)
 	}
 	if got := ui.FilterLabel(sdp.FilterMyGroups); got != "Мои группы" {
@@ -273,7 +300,7 @@ func TestUIConfig_FeaturesFlowsLayouts(t *testing.T) {
 		t.Fatalf("unexpected default bucket cache settings: pages=%d ttl=%v", defUI.ListBucketPages(), defUI.ListCacheTTL())
 	}
 
-	disabledIC, err := ParseInstanceConfig([]byte(`{"features":{"ticket_list":{"cache_ttl_seconds":0}}}`))
+	disabledIC, err := ParseInstanceConfig([]byte(`{"core":{"ticket_list":{"cache_ttl_seconds":0}}}`))
 	if err != nil {
 		t.Fatalf("expected cache_ttl_seconds=0 to be valid: %v", err)
 	}
@@ -324,10 +351,10 @@ func TestLoadFromEnv_DefaultsAndValidKeys(t *testing.T) {
 		t.Fatalf("expected auto-code s0 and inherited emoji for In Progress, got %+v (ok=%v)", optIP, ok)
 	}
 	if got := reg.TaskEmoji("Closed"); got != "⚫" {
-		t.Fatalf("expected Closed task status to inherit ⚫ from ticket_statuses, got %q", got)
+		t.Fatalf("expected Closed task status to inherit ⚫ from statuses.tickets, got %q", got)
 	}
 	if !reg.IsTaskTerminal("Closed") {
-		t.Fatal("expected Closed task status to inherit Terminal=true from ticket_statuses")
+		t.Fatal("expected Closed task status to inherit Terminal=true from statuses.tickets")
 	}
 
 	fields301 := cfg.Instance.TemplateFields()["301"]
@@ -336,7 +363,7 @@ func TestLoadFromEnv_DefaultsAndValidKeys(t *testing.T) {
 	}
 	tmplGrid := cfg.Instance.UIConfig().TicketDetailGrid("301")
 	if len(tmplGrid) != 1 || len(tmplGrid[0]) != 1 || tmplGrid[0][0] != ActionTasks {
-		t.Fatalf("unexpected template 301 ticket_detail_layout: %+v", tmplGrid)
+		t.Fatalf("unexpected template 301 layout: %+v", tmplGrid)
 	}
 
 	// Test base64 key + webhook mode
@@ -404,30 +431,40 @@ func TestParseInstanceConfig_ValidationErrors(t *testing.T) {
 	}{
 		{"invalid json", `{`},
 		{"trailing json", `{} {"extra":true}`},
-		{"unknown field", `{"unknown":1}`},
-		{"empty ticket status identifier", `{"ticket_statuses":[{"name":" "}]}`},
-		{"duplicate ticket status", `{"ticket_statuses":[{"name":"Open"},{"name":"open"}]}`},
-		{"duplicate ticket id", `{"ticket_statuses":[{"id":"1"},{"id":"1"}]}`},
-		{"invalid ticket code", `{"ticket_statuses":[{"id":"1","code":"bad:code"}]}`},
-		{"explicit empty task options", `{"task_statuses":{"options":[]}}`},
-		{"task code with colon", `{"task_statuses":{"options":[{"code":"a:b","name":"Open"}]}}`},
-		{"duplicate task code", `{"task_statuses":{"options":[{"code":"op","name":"Open"},{"code":"op","name":"Done"}]}}`},
-		{"duplicate task name", `{"task_statuses":{"options":[{"name":"Open"},{"name":"OPEN"}]}}`},
+		{"unknown root field", `{"unknown":1}`},
+		{"legacy features rejected", `{"features":{"tasks":{"enabled":true}}}`},
+		{"empty ticket status identifier", `{"statuses":{"tickets":[{"name":" "}]}}`},
+		{"duplicate ticket status", `{"statuses":{"tickets":[{"name":"Open"},{"name":"open"}]}}`},
+		{"duplicate ticket id", `{"statuses":{"tickets":[{"id":"1"},{"id":"1"}]}}`},
+		{"invalid ticket code", `{"statuses":{"tickets":[{"id":"1","code":"bad:code"}]}}`},
+		{"explicit empty task options", `{"statuses":{"tasks":{"options":[]}}}`},
+		{"task code with colon", `{"statuses":{"tasks":{"options":[{"code":"a:b","name":"Open"}]}}}`},
+		{"duplicate task code", `{"statuses":{"tasks":{"options":[{"code":"op","name":"Open"},{"code":"op","name":"Done"}]}}}`},
+		{"duplicate task name", `{"statuses":{"tasks":{"options":[{"name":"Open"},{"name":"OPEN"}]}}}`},
 		{"empty template id", `{"templates":{" ":{"fields":[{"field":"udf_1"}]}}}`},
 		{"empty template field", `{"templates":{"301":{"fields":[{"field":" "}]}}}`},
-		{"invalid template layout action", `{"templates":{"301":{"ticket_detail_layout":[["unknown_btn"]]}}}`},
-		{"unknown filter", `{"features":{"ticket_list":{"filters":["bogus"]}}}`},
-		{"duplicate filter", `{"features":{"ticket_list":{"filters":["my","my"]}}}`},
-		{"default filter not enabled", `{"features":{"ticket_list":{"filters":["my"],"default_filter":"un"}}}`},
-		{"bucket_pages zero", `{"features":{"ticket_list":{"bucket_pages":0}}}`},
-		{"bucket_pages too large", `{"features":{"ticket_list":{"bucket_pages":101}}}`},
-		{"negative cache_ttl_seconds", `{"features":{"ticket_list":{"cache_ttl_seconds":-1}}}`},
-		{"cache_ttl_seconds too large", `{"features":{"ticket_list":{"cache_ttl_seconds":3601}}}`},
-		{"invalid after_create flow", `{"flows":{"tasks":{"after_create":"nowhere"}}}`},
-		{"invalid note visibility", `{"flows":{"notes":{"default_visibility":"secret"}}}`},
-		{"unknown screen action", `{"layouts":{"task_detail":[["nonexistent"]]}}`},
-		{"duplicate screen action", `{"layouts":{"task_detail":[["edit","edit"]]}}`},
-		{"empty label value", `{"layouts":{"labels":{"tasks":"   "}}}`},
+		{"invalid template layout action", `{"templates":{"301":{"layout":[["unknown_btn"]]}}}`},
+		{"unknown filter", `{"core":{"ticket_list":{"filters":["bogus"]}}}`},
+		{"duplicate filter", `{"core":{"ticket_list":{"filters":["my","my"]}}}`},
+		{"default filter not enabled", `{"core":{"ticket_list":{"filters":["my"],"default_filter":"un"}}}`},
+		{"bucket_pages zero", `{"core":{"ticket_list":{"bucket_pages":0}}}`},
+		{"bucket_pages too large", `{"core":{"ticket_list":{"bucket_pages":101}}}`},
+		{"negative core cache_ttl_seconds", `{"core":{"ticket_list":{"cache_ttl_seconds":-1}}}`},
+		{"core cache_ttl_seconds too large", `{"core":{"ticket_list":{"cache_ttl_seconds":3601}}}`},
+		{"unknown module", `{"modules":{"bogus_mod":{"enabled":true}}}`},
+		{"unknown module envelope field", `{"modules":{"tasks":{"extra_key":true}}}`},
+		{"negative module cache_ttl_seconds", `{"modules":{"conversation":{"cache_ttl_seconds":-1}}}`},
+		{"module cache_ttl_seconds too large", `{"modules":{"conversation":{"cache_ttl_seconds":3601}}}`},
+		{"unknown module capability", `{"modules":{"tasks":{"capabilities":{"bogus_cap":true}}}}`},
+		{"unknown flow key on module", `{"modules":{"tasks":{"flows":{"bogus_flow":true}}}}`},
+		{"flow key on module without flows", `{"modules":{"files":{"flows":{"bogus_flow":true}}}}`},
+		{"invalid after_create flow", `{"modules":{"tasks":{"flows":{"after_create":"nowhere"}}}}`},
+		{"invalid note visibility", `{"modules":{"conversation":{"flows":{"default_visibility":"secret"}}}}`},
+		{"cross-module screen ownership violation", `{"modules":{"tasks":{"layouts":{"conversation_list":[["add_note"]]}}}}`},
+		{"unknown screen in module layouts", `{"modules":{"tasks":{"layouts":{"nonexistent_screen":[["add"]]}}}}`},
+		{"unknown screen action", `{"modules":{"tasks":{"layouts":{"task_detail":[["nonexistent"]]}}}}`},
+		{"duplicate screen action", `{"modules":{"tasks":{"layouts":{"task_detail":[["edit","edit"]]}}}}`},
+		{"empty label value", `{"labels":{"tasks":"   "}}`},
 	}
 
 	for _, tc := range cases {
@@ -436,5 +473,82 @@ func TestParseInstanceConfig_ValidationErrors(t *testing.T) {
 				t.Fatalf("expected validation error for %s, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestRegisterModuleConfigSpec_PlugAndPlayModule(t *testing.T) {
+	RegisterModuleConfigSpec(ModuleConfigSpec{
+		Name:         "worklogs_test",
+		Capabilities: []string{"add_worklog", "export"},
+		Screens: []ScreenSpec{
+			{
+				Screen:         "worklog_list_test",
+				AllowedActions: []string{"add_worklog", "export"},
+				DefaultGrid:    [][]string{{"add_worklog"}},
+				ParentActions: map[string][]string{
+					ScreenTicketDetail: {"worklogs_test"},
+				},
+			},
+		},
+	})
+
+	// 1. DefaultUIConfig automatically picks up the registered module defaults.
+	defUI := DefaultUIConfig()
+	if !defUI.ModuleEnabled("worklogs_test") || defUI.ModuleCacheTTL("worklogs_test") != 0 || !defUI.ModuleCapability("worklogs_test", "export") {
+		t.Fatalf("expected custom module defaults enabled=true ttl=0 export=true")
+	}
+	if defGrid := defUI.ScreenGrid("worklog_list_test"); !reflect.DeepEqual(defGrid, [][]string{{"add_worklog"}}) {
+		t.Fatalf("expected DefaultGrid [[add_worklog]], got %+v", defGrid)
+	}
+
+	// 2. config.json can configure modules.worklogs_test and place its parent action on core.ticket_detail.layout.
+	ic, err := ParseInstanceConfig([]byte(`{
+		"core": {
+			"ticket_detail": {
+				"layout": [
+					["tasks"],
+					["worklogs_test"]
+				]
+			}
+		},
+		"modules": {
+			"worklogs_test": {
+				"enabled": true,
+				"cache_ttl_seconds": 30,
+				"capabilities": {
+					"export": false
+				},
+				"layouts": {
+					"worklog_list_test": [
+						["add_worklog", "export"]
+					]
+				}
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("expected custom ModuleConfigSpec config to validate cleanly, got: %v", err)
+	}
+	ui := ic.UIConfig()
+	if ui.ModuleCacheTTL("worklogs_test") != 30*time.Second || ui.ModuleCapability("worklogs_test", "export") || !ui.ModuleCapability("worklogs_test", "add_worklog") {
+		t.Fatalf("unexpected custom module resolved state: ttl=%v export=%v add=%v",
+			ui.ModuleCacheTTL("worklogs_test"),
+			ui.ModuleCapability("worklogs_test", "export"),
+			ui.ModuleCapability("worklogs_test", "add_worklog"),
+		)
+	}
+	if got := ui.ScreenGrid("worklog_list_test"); !reflect.DeepEqual(got, [][]string{{"add_worklog", "export"}}) {
+		t.Fatalf("unexpected overridden module grid: %+v", got)
+	}
+
+	// 3. Screen ownership and capability strictness still apply to custom modules.
+	if _, err := ParseInstanceConfig([]byte(`{"modules":{"worklogs_test":{"layouts":{"task_list":[["add"]]}}}}`)); err == nil {
+		t.Fatal("expected error when custom module configures a screen owned by tasks")
+	}
+	if _, err := ParseInstanceConfig([]byte(`{"modules":{"worklogs_test":{"layouts":{"worklog_list_test":[["bogus_action"]]}}}}`)); err == nil {
+		t.Fatal("expected error for unregistered action ID on custom screen")
+	}
+	if _, err := ParseInstanceConfig([]byte(`{"modules":{"worklogs_test":{"capabilities":{"bogus_cap":true}}}}`)); err == nil {
+		t.Fatal("expected error for unregistered capability on custom module")
 	}
 }

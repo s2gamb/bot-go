@@ -109,6 +109,15 @@ func TestListTimeline_MergeSortDedupeAndStartIndex(t *testing.T) {
 		t.Fatalf("unexpected conversation detail: %+v", convDet)
 	}
 
+	// Detail with empty knownContentURL (simulating expired TimelineCache) still resolves /notifications/{id}
+	convDetCold, err := svc.GetTimelineDetail(ctx, "tech-token", "619", TimelineKindConversation, "1028", "")
+	if err != nil {
+		t.Fatalf("GetTimelineDetail(conv, cold cache): %v", err)
+	}
+	if convDetCold.BodyHTML != "<p>Please retry now</p>" || len(convDetCold.Attachments) != 1 {
+		t.Fatalf("unexpected cold-cache conversation detail: %+v", convDetCold)
+	}
+
 	// Detail for note
 	noteDet, err := svc.GetTimelineDetail(ctx, "tech-token", "619", TimelineKindNote, "9601", "")
 	if err != nil {

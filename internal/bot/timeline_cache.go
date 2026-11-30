@@ -7,10 +7,7 @@ import (
 	"github.com/s2gamb/bot-go/internal/sdp"
 )
 
-const (
-	defaultTimelineCacheTTL   = 60 * time.Second
-	timelineCacheSweepEvery   = 30 * time.Second
-)
+const timelineCacheSweepEvery = 30 * time.Second
 
 type timelineCacheKey struct {
 	userID   int64
@@ -22,24 +19,19 @@ type cachedTimeline struct {
 	expiresAt time.Time
 }
 
-// TimelineCache stores short-lived, per-technician, per-ticket merged timeline results in memory
-// so paginating notes & conversations avoids re-fetching both SDP endpoints on every page turn.
+// TimelineCache stores optional short-lived, per-technician, per-ticket merged timeline results
+// when features.notes.cache_ttl_seconds > 0 (disabled by default).
 type TimelineCache struct {
 	mu        sync.Mutex
 	entries   map[timelineCacheKey]cachedTimeline
-	ttl       time.Duration
 	now       func() time.Time
 	lastSweep time.Time
 }
 
-// NewTimelineCache creates a TimelineCache with the given fixed TTL (defaults to 60s if <= 0).
-func NewTimelineCache(ttl time.Duration) *TimelineCache {
-	if ttl <= 0 {
-		ttl = defaultTimelineCacheTTL
-	}
+// NewTimelineCache creates an empty TimelineCache.
+func NewTimelineCache() *TimelineCache {
 	return &TimelineCache{
 		entries: make(map[timelineCacheKey]cachedTimeline),
-		ttl:     ttl,
 		now:     time.Now,
 	}
 }
@@ -67,9 +59,9 @@ func (c *TimelineCache) Get(userID int64, ticketID string) (*sdp.TimelineListRes
 	return cloneTimelineResult(item.result), true
 }
 
-// Put stores result for (userID, ticketID) with a fixed TTL from now.
-func (c *TimelineCache) Put(userID int64, ticketID string, result *sdp.TimelineListResult) {
-	if c == nil || ticketID == "" || result == nil {
+// Put stores result for (userID, ticketID) for ttl from now (no-op when ttl <= 0).
+func (c *TimelineCache) Put(userID int64, ticketID string, result *sdp.TimelineListResult, ttl time.Duration) {
+	if c == nil || ticketID == "" || result == nil || ttl <= 0 {
 		return
 	}
 	c.mu.Lock()
@@ -80,7 +72,7 @@ func (c *TimelineCache) Put(userID int64, ticketID string, result *sdp.TimelineL
 
 	c.entries[timelineCacheKey{userID: userID, ticketID: ticketID}] = cachedTimeline{
 		result:    cloneTimelineResult(result),
-		expiresAt: now.Add(c.ttl),
+		expiresAt: now.Add(ttl),
 	}
 }
 

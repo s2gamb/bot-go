@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	stdhtml "html"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -221,18 +222,23 @@ func (s *Service) GetTimelineDetail(
 		}, nil
 
 	case TimelineKindConversation:
-		if strings.TrimSpace(knownContentURL) != "" {
-			if safeURL, err := s.resolveSafeDownloadURL(knownContentURL); err == nil {
-				content, err := cli.Requests.GetConversationContent(ctx, safeURL)
-				if err == nil && (content.Notification != nil || content.Conversation != nil) {
-					return buildConversationDetailFromContent(entryID, knownContentURL, content), nil
-				}
-				if err != nil && IsAuthError(err) {
-					return nil, err
-				}
+		// 1. Prefer cached content_url when available, or construct the canonical /notifications/{id}
+		// endpoint directly so opening conversations works statelessly even after TimelineCache expires.
+		candidateURL := strings.TrimSpace(knownContentURL)
+		if candidateURL == "" {
+			candidateURL = fmt.Sprintf("/api/v3/requests/%s/notifications/%s", url.PathEscape(ticketID), url.PathEscape(entryID))
+		}
+		if safeURL, err := s.resolveSafeDownloadURL(candidateURL); err == nil {
+			content, err := cli.Requests.GetConversationContent(ctx, safeURL)
+			if err == nil && (content.Notification != nil || content.Conversation != nil) {
+				return buildConversationDetailFromContent(entryID, candidateURL, content), nil
+			}
+			if err != nil && IsAuthError(err) {
+				return nil, err
 			}
 		}
 
+		// 2. Fallback to GET /conversations/{id} for SDP builds that serve entries directly there.
 		conv, err := cli.Requests.GetConversation(ctx, ticketID, entryID)
 		if err != nil {
 			return nil, err

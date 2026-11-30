@@ -18,7 +18,36 @@ import (
 
 const attachmentsActionID = ActionRouteAttachments
 
-var _ DetailActionProvider = (*AttachmentsProvider)(nil)
+var (
+	_ Module               = (*AttachmentsProvider)(nil)
+	_ DetailActionProvider = (*AttachmentsProvider)(nil)
+	_ UIConfigurable       = (*AttachmentsProvider)(nil)
+	_ ModuleGate           = (*AttachmentsProvider)(nil)
+)
+
+func init() {
+	config.RegisterModuleConfigSpec(config.ModuleConfigSpec{
+		Name: config.ModuleFiles,
+		Screens: []config.ScreenSpec{
+			{
+				Screen:         config.ScreenFileList,
+				AllowedActions: []string{config.ActionDownloadAll},
+				DefaultGrid:    [][]string{{config.ActionDownloadAll}},
+				ParentActions: map[string][]string{
+					config.ScreenTicketDetail:       {config.ActionFiles},
+					config.ScreenTaskDetail:         {config.ActionFiles},
+					config.ScreenConversationDetail: {config.ActionFiles},
+					config.ScreenResolutionDetail:   {config.ActionFiles},
+				},
+			},
+		},
+	})
+}
+
+// AttachmentsModule constructs an AttachmentsProvider from shared ModuleDeps.
+func AttachmentsModule(deps ModuleDeps) Module {
+	return NewAttachmentsProvider(deps.SDP, deps.PerPage, deps.Logger)
+}
 
 // AttachmentsProvider implements DetailActionProvider for browsing and downloading
 // ticket attachments and inline description images ("a:att:<ticketID>:<filter>:<page>[:<sub>]").
@@ -66,10 +95,18 @@ func (p *AttachmentsProvider) ID() string {
 	return attachmentsActionID
 }
 
+// Enabled reports whether the Attachments module is enabled in ui.
+func (p *AttachmentsProvider) Enabled(ui *config.UIConfig) bool {
+	if ui == nil {
+		return true
+	}
+	return ui.Features.FilesEnabled
+}
+
 // TicketButtons dynamically exposes "📎 Files (N)" on Ticket Detail only when the ticket
 // has at least one attachment or downloadable inline image (zero extra API calls).
 func (p *AttachmentsProvider) TicketButtons(bc TicketButtonContext) map[string]models.InlineKeyboardButton {
-	if bc.Req == nil || bc.Req.ID == "" || !p.uiConfig().Features.AttachmentsEnabled {
+	if bc.Req == nil || bc.Req.ID == "" || !p.uiConfig().Features.FilesEnabled {
 		return nil
 	}
 	items := CollectRequestMediaItems(bc.Req, p.sdp.BaseURL())
@@ -77,8 +114,8 @@ func (p *AttachmentsProvider) TicketButtons(bc TicketButtonContext) map[string]m
 		return nil
 	}
 	return map[string]models.InlineKeyboardButton{
-		config.ActionAttachments: {
-			Text:         fmt.Sprintf("📎 Files (%d)", len(items)),
+		config.ActionFiles: {
+			Text:         fmt.Sprintf("Files (%d)", len(items)),
 			CallbackData: EncodeActionCallback(p.ID(), bc.Req.ID, bc.Filter, bc.Page),
 		},
 	}
@@ -86,7 +123,7 @@ func (p *AttachmentsProvider) TicketButtons(bc TicketButtonContext) map[string]m
 
 // Handle dispatches picker pagination, single attachment/image downloads, and Download All.
 func (p *AttachmentsProvider) Handle(ctx context.Context, ac *ActionContext) {
-	if !p.uiConfig().Features.AttachmentsEnabled {
+	if !p.uiConfig().Features.FilesEnabled {
 		p.answerDisabled(ctx, ac)
 		return
 	}
@@ -194,7 +231,7 @@ func (p *AttachmentsProvider) renderPicker(ctx context.Context, ac *ActionContex
 			return EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("p:%d", effPage))
 		},
 		BackCB:    EncodeDetailCallback(ac.TicketID, ac.Filter, ac.Page),
-		BackLabel: ui.Label(config.ScreenAttachmentList, config.LabelKeyBack, "« Back to Ticket"),
+		BackLabel: ui.Label(config.ScreenFileList, config.LabelKeyBack, "« Back to Ticket"),
 	})
 
 	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)

@@ -34,6 +34,7 @@ type Router struct {
 	listActionOrder []ListActionProvider
 	templateFields  map[string][]format.TemplateField
 	ui              *config.UIConfig
+	uiExplicit      bool
 }
 
 // NewRouter creates a new Router with optional DetailActionProviders.
@@ -59,19 +60,32 @@ func NewRouter(
 		dialogs:         NewDialogManager(defaultDialogTTL),
 		listCache:       NewTicketListCache(),
 		actionProviders: make(map[string]DetailActionProvider, len(providers)),
-		actionOrder:     providers,
 		listProviders:   make(map[string]ListActionProvider),
 		ui:              config.DefaultUIConfig(),
 	}
-	for _, p := range providers {
-		if p != nil && p.ID() != "" {
-			r.actionProviders[p.ID()] = p
-		}
-	}
+	r.RegisterDetailProviders(providers...)
 	return r
 }
 
-// RegisterListActionProviders registers one or more root Ticket List action providers (e.g., v2 Create Ticket).
+// RegisterDetailProviders registers one or more Ticket Detail action providers.
+func (r *Router) RegisterDetailProviders(providers ...DetailActionProvider) {
+	for _, p := range providers {
+		if p == nil || p.ID() == "" {
+			continue
+		}
+		if _, exists := r.actionProviders[p.ID()]; !exists {
+			r.actionOrder = append(r.actionOrder, p)
+		}
+		r.actionProviders[p.ID()] = p
+		if r.uiExplicit {
+			if uc, ok := p.(UIConfigurable); ok {
+				uc.SetUIConfig(r.ui)
+			}
+		}
+	}
+}
+
+// RegisterListActionProviders registers one or more root Ticket List action providers (e.g., Create Ticket).
 func (r *Router) RegisterListActionProviders(providers ...ListActionProvider) {
 	for _, p := range providers {
 		if p == nil || p.ID() == "" {
@@ -81,6 +95,39 @@ func (r *Router) RegisterListActionProviders(providers ...ListActionProvider) {
 			r.listActionOrder = append(r.listActionOrder, p)
 		}
 		r.listProviders[p.ID()] = p
+		if r.uiExplicit {
+			if uc, ok := p.(UIConfigurable); ok {
+				uc.SetUIConfig(r.ui)
+			}
+		}
+	}
+}
+
+// RegisterModules registers one or more plug-and-play Modules (implementing DetailActionProvider,
+// ListActionProvider, or both) and propagates the Router's UIConfig if explicitly set.
+func (r *Router) RegisterModules(modules ...Module) {
+	for _, m := range modules {
+		if m == nil || m.ID() == "" {
+			continue
+		}
+		if dp, ok := m.(DetailActionProvider); ok {
+			r.RegisterDetailProviders(dp)
+		}
+		if lp, ok := m.(ListActionProvider); ok {
+			r.RegisterListActionProviders(lp)
+		}
+	}
+}
+
+// RegisterModuleFactories constructs and registers plug-and-play Modules from shared ModuleDeps.
+func (r *Router) RegisterModuleFactories(deps ModuleDeps, factories ...ModuleFactory) {
+	for _, fn := range factories {
+		if fn == nil {
+			continue
+		}
+		if mod := fn(deps); mod != nil {
+			r.RegisterModules(mod)
+		}
 	}
 }
 
@@ -89,13 +136,30 @@ func (r *Router) SetTemplateFields(fields map[string][]format.TemplateField) {
 	r.templateFields = fields
 }
 
-// SetUIConfig configures features, flows, layouts, and label overrides from config.json.
+// SetUIConfig configures features, flows, layouts, and label overrides from config.json,
+// automatically propagating ui to all registered UIConfigurable modules.
 func (r *Router) SetUIConfig(ui *config.UIConfig) {
 	if ui == nil {
-		r.ui = config.DefaultUIConfig()
-		return
+		ui = config.DefaultUIConfig()
 	}
 	r.ui = ui
+	r.uiExplicit = true
+
+	seen := make(map[any]struct{})
+	for _, p := range r.actionOrder {
+		if uc, ok := p.(UIConfigurable); ok {
+			seen[p] = struct{}{}
+			uc.SetUIConfig(ui)
+		}
+	}
+	for _, lp := range r.listActionOrder {
+		if _, dup := seen[lp]; dup {
+			continue
+		}
+		if uc, ok := lp.(UIConfigurable); ok {
+			uc.SetUIConfig(ui)
+		}
+	}
 }
 
 // InvalidateUserListCache clears all cached ticket list buckets and provider session caches for a Telegram user.
@@ -106,8 +170,18 @@ func (r *Router) InvalidateUserListCache(userID int64) {
 	if r.listCache != nil {
 		r.listCache.ClearUser(userID)
 	}
+	seen := make(map[any]struct{})
 	for _, p := range r.actionOrder {
 		if clearer, ok := p.(UserCacheClearer); ok {
+			seen[p] = struct{}{}
+			clearer.ClearUserCache(userID)
+		}
+	}
+	for _, lp := range r.listActionOrder {
+		if _, dup := seen[lp]; dup {
+			continue
+		}
+		if clearer, ok := lp.(UserCacheClearer); ok {
 			clearer.ClearUserCache(userID)
 		}
 	}
@@ -124,13 +198,23 @@ func (r *Router) formatter() *format.Formatter {
 	return format.NewFormatter(r.sdp.Statuses(), r.templateFields).WithBaseURL(r.sdp.BaseURL())
 }
 
+func (r *Router) isProviderEnabled(provider any) bool {
+	if provider == nil {
+		return false
+	}
+	if gate, ok := provider.(ModuleGate); ok {
+		return gate.Enabled(r.uiConfig())
+	}
+	return true
+}
+
 func (r *Router) findTextInputProvider(actionID string) (TextInputProvider, bool) {
-	if p, exists := r.actionProviders[actionID]; exists && r.isDetailModuleEnabled(actionID) {
+	if p, exists := r.actionProviders[actionID]; exists && r.isProviderEnabled(p) {
 		if tip, ok := p.(TextInputProvider); ok {
 			return tip, true
 		}
 	}
-	if lp, exists := r.listProviders[actionID]; exists && r.isListModuleEnabled(actionID) {
+	if lp, exists := r.listProviders[actionID]; exists && r.isProviderEnabled(lp) {
 		if tip, ok := lp.(TextInputProvider); ok {
 			return tip, true
 		}

@@ -317,9 +317,9 @@ func BuildAttachmentPicker(ui *config.UIConfig, cfg AttachmentPickerConfig) (str
 			if len(batchItems) <= 1 || cfg.DownloadAllCB == nil {
 				return nil
 			}
-			label := fmt.Sprintf("📥 Download All (%d)", len(batchItems))
+			label := fmt.Sprintf("Download All (%d)", len(batchItems))
 			if total > maxBatchDownloadItems {
-				label = fmt.Sprintf("📥 Download Batch (%d)", len(batchItems))
+				label = fmt.Sprintf("Download Batch (%d)", len(batchItems))
 			}
 			return &models.InlineKeyboardButton{
 				Text:         label,
@@ -327,20 +327,20 @@ func BuildAttachmentPicker(ui *config.UIConfig, cfg AttachmentPickerConfig) (str
 			}
 		},
 	}
-	rows = append(rows, BuildActionGrid(ui, config.ScreenAttachmentList, ui.ScreenGrid(config.ScreenAttachmentList), catalog)...)
+	rows = append(rows, BuildActionGrid(ui, config.ScreenFileList, ui.ScreenGrid(config.ScreenFileList), catalog)...)
 
 	// Zone 4: Standardized bottom navigation footer
 	var footerRow []models.InlineKeyboardButton
 	if cfg.RefreshCB != nil {
 		footerRow = append(footerRow, models.InlineKeyboardButton{
-			Text:         ui.Label(config.ScreenAttachmentList, config.LabelKeyRefresh, "Refresh •"),
+			Text:         ui.Label(config.ScreenFileList, config.LabelKeyRefresh, "Refresh •"),
 			CallbackData: cfg.RefreshCB(page),
 		})
 	}
 	if cfg.BackCB != "" {
 		backText := cfg.BackLabel
 		if backText == "" {
-			backText = ui.Label(config.ScreenAttachmentList, config.LabelKeyBack, "« Back")
+			backText = ui.Label(config.ScreenFileList, config.LabelKeyBack, "« Back")
 		}
 		footerRow = append(footerRow, models.InlineKeyboardButton{
 			Text:         backText,
@@ -392,7 +392,7 @@ func MediaCloseKeyboard(ui *config.UIConfig) *models.InlineKeyboardMarkup {
 		InlineKeyboard: [][]models.InlineKeyboardButton{
 			{
 				{
-					Text:         ui.Label(config.ScreenAttachmentList, config.LabelKeyClose, "🗑 Close"),
+					Text:         ui.Label(config.ScreenFileList, config.LabelKeyClose, "Close"),
 					CallbackData: CallbackMediaClose,
 				},
 			},

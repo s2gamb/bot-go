@@ -414,7 +414,7 @@ func TestRouter_BucketPaginationRefreshFilterAndUserIsolation(t *testing.T) {
 	}
 
 	// 10. cache_ttl_seconds: 0 disables bucket caching completely (every tap hits SDP with row_count=perPage)
-	noCacheCfg, err := config.ParseInstanceConfig([]byte(`{"features":{"ticket_list":{"cache_ttl_seconds":0}}}`))
+	noCacheCfg, err := config.ParseInstanceConfig([]byte(`{"core":{"ticket_list":{"cache_ttl_seconds":0}}}`))
 	if err != nil {
 		t.Fatalf("ParseInstanceConfig(cache_ttl_seconds=0): %v", err)
 	}

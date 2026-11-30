@@ -41,6 +41,9 @@ func TimelineButtonLabel(e botsdp.TimelineEntry) string {
 	}
 
 	head := emoji
+	if e.HasAttachments {
+		head += " 📎"
+	}
 	if len(parts) > 0 {
 		head += " " + strings.Join(parts, " · ")
 	} else {
@@ -54,10 +57,6 @@ func TimelineButtonLabel(e botsdp.TimelineEntry) string {
 		head += " #" + e.ID
 	}
 
-	if e.HasAttachments {
-		head += " 📎"
-	}
-
 	runeLen := utf8.RuneCountInString(head)
 	if runeLen < maxButtonLabelRunes {
 		return head + strings.Repeat(" ", maxButtonLabelRunes-runeLen-1) + "."
@@ -69,18 +68,18 @@ func TimelineButtonLabel(e botsdp.TimelineEntry) string {
 	return string(runes[:maxButtonLabelRunes-1]) + "…"
 }
 
-// FormatTimelineHeader builds the Telegram HTML header for the unified Notes & Conversations timeline screen.
+// FormatTimelineHeader builds the Telegram HTML header for the unified Conversation timeline screen.
 func FormatTimelineHeader(ticketID string, page, shown, total int, capped bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "💬 <b>Notes &amp; Conversations — Ticket #%s</b> — Page %d\n", stdhtml.EscapeString(ticketID), page)
+	fmt.Fprintf(&b, "💬 <b>Conversation for Ticket #%s</b> — Page %d\n", stdhtml.EscapeString(ticketID), page)
 	if total == 0 {
 		b.WriteString("\n<i>No notes or conversations yet.</i>")
 		return b.String()
 	}
 	if capped {
-		fmt.Fprintf(&b, "<i>Showing %d of %d (newest first; capped at latest 300 per source):</i>", shown, total)
+		fmt.Fprintf(&b, "<i>Select a message below to view details (%d of %d shown; capped at latest 300 per source):</i>", shown, total)
 	} else {
-		fmt.Fprintf(&b, "<i>Showing %d of %d (newest first):</i>", shown, total)
+		fmt.Fprintf(&b, "<i>Select a message below to view details (%d of %d shown):</i>", shown, total)
 	}
 	return b.String()
 }

@@ -25,7 +25,12 @@ func TestTimelineButtonLabel_BadgesAndPadding(t *testing.T) {
 		},
 		{
 			entry:      botsdp.TimelineEntry{Kind: botsdp.TimelineKindConversation, ID: "1028", Type: "reply", Author: "Tech", Subject: "Re: VPN", HasAttachments: true},
-			wantPrefix: "📧 Tech: Re: VPN 📎",
+			wantPrefix: "📧 📎 Tech: Re: VPN",
+			wantAttach: true,
+		},
+		{
+			entry:      botsdp.TimelineEntry{Kind: botsdp.TimelineKindConversation, ID: "1029", Type: "conversation", TimeDisplay: "29.10.2026 16:43", HasAttachments: true},
+			wantPrefix: "📩 📎 29.10.2026 16:43",
 			wantAttach: true,
 		},
 		{
@@ -45,6 +50,9 @@ func TestTimelineButtonLabel_BadgesAndPadding(t *testing.T) {
 		}
 		if !strings.HasPrefix(got, tc.wantPrefix) {
 			t.Errorf("expected prefix %q, got %q", tc.wantPrefix, got)
+		}
+		if strings.Contains(got, "📎  ") {
+			t.Errorf("attachment emoji must not precede padding spaces (breaks tdesktop alignment): %q", got)
 		}
 	}
 }

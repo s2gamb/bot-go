@@ -428,10 +428,8 @@ func TestAttachmentCallbackBudgets_And_CustomCountBadgeLabel(t *testing.T) {
 
 	// Custom label override in config.json preserves trailing " (N)" count badge.
 	ic, err := config.ParseInstanceConfig([]byte(`{
-		"layouts": {
-			"labels": {
-				"attachments": "📎 Вложения"
-			}
+		"labels": {
+			"files": "📎 Вложения"
 		}
 	}`))
 	if err != nil {
@@ -440,10 +438,10 @@ func TestAttachmentCallbackBudgets_And_CustomCountBadgeLabel(t *testing.T) {
 	rows := BuildActionGrid(
 		ic.UIConfig(),
 		config.ScreenTicketDetail,
-		[][]string{{config.ActionAttachments}},
+		[][]string{{config.ActionFiles}},
 		map[string]ButtonResolver{
-			config.ActionAttachments: func() *models.InlineKeyboardButton {
-				return &models.InlineKeyboardButton{Text: "📎 Files (3)", CallbackData: "a:att:1:my:1"}
+			config.ActionFiles: func() *models.InlineKeyboardButton {
+				return &models.InlineKeyboardButton{Text: "Files (3)", CallbackData: "a:att:1:my:1"}
 			},
 		},
 	)

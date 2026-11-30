@@ -171,11 +171,13 @@ func TestConversationsProvider_EndToEndTimelineNotesReplyAndFiles(t *testing.T) 
 	}
 
 	ic, err := config.ParseInstanceConfig([]byte(`{
-		"flows": {
-			"notes": {
-				"default_visibility": "private",
-				"confirm_reply": true,
-				"reply_id_delimiter": "^@"
+		"modules": {
+			"conversation": {
+				"flows": {
+					"default_visibility": "private",
+					"confirm_reply": true,
+					"reply_id_delimiter": "^@"
+				}
 			}
 		}
 	}`))
@@ -231,37 +233,97 @@ func TestConversationsProvider_EndToEndTimelineNotesReplyAndFiles(t *testing.T) 
 		return tgCalls[len(tgCalls)-1].body
 	}
 
-	// Step A: Ticket #619 detail displays "💬 Notes •"
+	// Step A: Ticket #619 detail displays "Conversations •"
 	detBody := sendCB("cb-det", "d:619:my:1")
-	if !strings.Contains(detBody, "Notes •") || !strings.Contains(detBody, "a:nts:619:my:1") {
-		t.Fatalf("expected Notes • button on ticket #619 detail, got: %s", detBody)
+	if !strings.Contains(detBody, "Conversations •") || !strings.Contains(detBody, "a:nts:619:my:1") {
+		t.Fatalf("expected Conversation • button on ticket #619 detail, got: %s", detBody)
 	}
 
-	// Step B: Open timeline page 1 (2 of 3 shown), then page 2 (cache hit!), then refresh (r:1 -> re-fetch!)
+	// Step B: By default (cache_ttl_seconds omitted -> 0), timeline fetches live without caching
 	tl1 := sendCB("cb-tl1", "a:nts:619:my:1")
-	if !strings.Contains(tl1, "a:nts:619:my:1:v:c1028:1") || !strings.Contains(tl1, "a:nts:619:my:1:v:n9601:1") || !strings.Contains(tl1, "a:nts:619:my:1:p:2") {
-		t.Fatalf("unexpected timeline page 1: %s", tl1)
+	for _, want := range []string{
+		"a:nts:619:my:1:v:c1028:1",
+		"a:nts:619:my:1:v:n9601:1",
+		"a:nts:619:my:1:p:2",
+		`{"text":"+ Add Note","callback_data":"a:nts:619:my:1:add:1"}`,
+		`{"text":"Reply","callback_data":"a:nts:619:my:1:rp:1"}`,
+	} {
+		if !strings.Contains(tl1, want) {
+			t.Fatalf("expected %q in timeline page 1, got: %s", want, tl1)
+		}
 	}
-	_ = sendCB("cb-tl2", "a:nts:619:my:1:p:2")
+	_ = sendCB("cb-tl2-uncached", "a:nts:619:my:1:p:2")
 	mu.Lock()
-	if notesListCalls != 1 || convsListCalls != 1 {
-		t.Fatalf("expected page 2 to hit TimelineCache (calls=%d/%d)", notesListCalls, convsListCalls)
+	if notesListCalls != 2 || convsListCalls != 2 {
+		t.Fatalf("expected default cache_ttl_seconds=0 to fetch live on page 2 (calls=%d/%d)", notesListCalls, convsListCalls)
 	}
 	mu.Unlock()
 
+	// Step B1b: Opting into modules.conversation.cache_ttl_seconds=60 enables TimelineCache (and r:1 bypasses it)
+	cachedIC, err := config.ParseInstanceConfig([]byte(`{
+		"modules": {
+			"conversation": {
+				"cache_ttl_seconds": 60,
+				"flows": {
+					"default_visibility": "private",
+					"confirm_reply": true,
+					"reply_id_delimiter": "^@"
+				}
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseInstanceConfig(cached): %v", err)
+	}
+	router.SetUIConfig(cachedIC.UIConfig())
+
+	_ = sendCB("cb-tl1-cached", "a:nts:619:my:1")
+	_ = sendCB("cb-tl2-cached", "a:nts:619:my:1:p:2")
+	mu.Lock()
+	if notesListCalls != 3 || convsListCalls != 3 {
+		t.Fatalf("expected opted-in cache_ttl_seconds=60 to hit cache on page 2 (calls=%d/%d)", notesListCalls, convsListCalls)
+	}
+	mu.Unlock()
+
+	// Step B2: Cancelling "+ Add Note" from page 2 returns to page 2
+	_ = sendCB("cb-add-p2", "a:nts:619:my:1:add:2")
+	cancelP2 := sendCB("cb-cnl-p2", "a:nts:619:my:1:cnl")
+	if !strings.Contains(cancelP2, "Page 2") {
+		t.Fatalf("expected cancelling Add Note from page 2 to return to Page 2, got: %s", cancelP2)
+	}
+
 	_ = sendCB("cb-tlr", "a:nts:619:my:1:r:1")
 	mu.Lock()
-	if notesListCalls != 2 || convsListCalls != 2 {
+	if notesListCalls != 4 || convsListCalls != 4 {
 		t.Fatalf("expected r:1 refresh to bypass TimelineCache (calls=%d/%d)", notesListCalls, convsListCalls)
 	}
 	mu.Unlock()
 
-	// Step C: View conversation #1028 -> shows Files (1) & Reply, then download guide.pdf via fx:c1028:0
+	// Restore default uncached UI config for remaining steps
+	router.SetUIConfig(uiCfg)
+
+	// Step C: Clear cache (simulating >60s expiry), then view conversation #1028 -> resolves statelessly & shows unified 2-row footer + Files (1) & Reply
+	convProv.ClearUserCache(777)
 	entryBody := sendCB("cb-v", "a:nts:619:my:1:v:c1028:1")
-	for _, want := range []string{"Reply #1028", "manager@example.com", "Files (1)", "a:nts:619:my:1:f:c1028:1", "a:nts:619:my:1:rp:c1028:1"} {
+	for _, want := range []string{
+		"Reply #1028",
+		"manager@example.com",
+		"Files (1)",
+		"a:nts:619:my:1:f:c1028:1",
+		"a:nts:619:my:1:rp:c1028:1",
+		"Refresh •",
+		"« Back to Conversations",
+		"« Back to Ticket",
+	} {
 		if !strings.Contains(entryBody, want) {
 			t.Fatalf("expected %q in entry detail, got: %s", want, entryBody)
 		}
+	}
+
+	// Step C2: Non-auth SDP error (404 on missing entry) preserves "« Back to Conversations" & "« Back to Ticket"
+	errEntryBody := sendCB("cb-v-404", "a:nts:619:my:1:v:c99999:2")
+	if !strings.Contains(errEntryBody, "« Back to Conversations") || !strings.Contains(errEntryBody, "a:nts:619:my:1:p:2") || !strings.Contains(errEntryBody, "« Back to Ticket") {
+		t.Fatalf("expected non-auth entry error to keep Back to Conversation (page 2) and Back to Ticket, got: %s", errEntryBody)
 	}
 
 	_ = sendCB("cb-dl", "a:nts:619:my:1:fx:c1028:0")
@@ -422,18 +484,20 @@ func TestConversationsProvider_FeatureFlagsAndCallbackBudget(t *testing.T) {
 
 	// 2. Disabled add_note/reply hides buttons via UIConfig.
 	ic, err := config.ParseInstanceConfig([]byte(`{
-		"features": {
-			"notes": {
+		"modules": {
+			"conversation": {
 				"enabled": true,
-				"add_note": false,
-				"reply": false
+				"capabilities": {
+					"add_note": false,
+					"reply": false
+				}
 			}
 		}
 	}`))
 	if err != nil {
 		t.Fatalf("ParseInstanceConfig: %v", err)
 	}
-	if ic.UIConfig().Features.NotesAddNote || ic.UIConfig().Features.NotesReply {
+	if ic.UIConfig().Features.ConversationAddNote || ic.UIConfig().Features.ConversationReply {
 		t.Fatalf("expected add_note and reply disabled")
 	}
 }

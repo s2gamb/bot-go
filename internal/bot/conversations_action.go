@@ -26,10 +26,41 @@ const (
 )
 
 var (
+	_ Module               = (*ConversationsProvider)(nil)
 	_ DetailActionProvider = (*ConversationsProvider)(nil)
 	_ TextInputProvider    = (*ConversationsProvider)(nil)
+	_ UIConfigurable       = (*ConversationsProvider)(nil)
+	_ ModuleGate           = (*ConversationsProvider)(nil)
 	_ UserCacheClearer     = (*ConversationsProvider)(nil)
 )
+
+func init() {
+	config.RegisterModuleConfigSpec(config.ModuleConfigSpec{
+		Name: config.ModuleConversation,
+		Capabilities: []string{
+			"add_note",
+			"reply",
+		},
+		Screens: []config.ScreenSpec{
+			{
+				Screen:         config.ScreenConversationList,
+				AllowedActions: []string{config.ActionAddNote, config.ActionReply},
+				DefaultGrid:    [][]string{{config.ActionAddNote}, {config.ActionReply}},
+				ParentActions:  map[string][]string{config.ScreenTicketDetail: {config.ActionConversation}},
+			},
+			{
+				Screen:         config.ScreenConversationDetail,
+				AllowedActions: []string{config.ActionFiles, config.ActionReply},
+				DefaultGrid:    [][]string{{config.ActionFiles}, {config.ActionReply}},
+			},
+		},
+	})
+}
+
+// ConversationsModule constructs a ConversationsProvider from shared ModuleDeps.
+func ConversationsModule(deps ModuleDeps) Module {
+	return NewConversationsProvider(deps.SDP, deps.PerPage, deps.Logger)
+}
 
 // ConversationsProvider implements DetailActionProvider and TextInputProvider for viewing
 // a ticket's unified chronological Notes & Conversations timeline, inspecting entries and
@@ -42,7 +73,7 @@ type ConversationsProvider struct {
 	cache   *TimelineCache
 }
 
-// NewConversationsProvider creates a new ConversationsProvider with a 60s timeline cache.
+// NewConversationsProvider creates a new ConversationsProvider.
 func NewConversationsProvider(sdpSvc *sdp.Service, perPage int, logger *slog.Logger) *ConversationsProvider {
 	if perPage < 1 {
 		perPage = 8
@@ -55,7 +86,7 @@ func NewConversationsProvider(sdpSvc *sdp.Service, perPage int, logger *slog.Log
 		perPage: perPage,
 		logger:  logger,
 		ui:      config.DefaultUIConfig(),
-		cache:   NewTimelineCache(defaultTimelineCacheTTL),
+		cache:   NewTimelineCache(),
 	}
 }
 
@@ -80,6 +111,14 @@ func (p *ConversationsProvider) ID() string {
 	return notesActionID
 }
 
+// Enabled reports whether the Conversations & Notes module is enabled in ui.
+func (p *ConversationsProvider) Enabled(ui *config.UIConfig) bool {
+	if ui == nil {
+		return true
+	}
+	return ui.Features.ConversationEnabled
+}
+
 // ClearUserCache clears all cached timelines for userID (called on /logout, /auth, and auth errors).
 func (p *ConversationsProvider) ClearUserCache(userID int64) {
 	if p != nil && p.cache != nil {
@@ -89,15 +128,15 @@ func (p *ConversationsProvider) ClearUserCache(userID int64) {
 
 // TicketButtons exposes the "notes" button on Ticket Detail without extra API calls.
 func (p *ConversationsProvider) TicketButtons(bc TicketButtonContext) map[string]models.InlineKeyboardButton {
-	if bc.Req == nil || bc.Req.ID == "" || !p.uiConfig().Features.NotesEnabled {
+	if bc.Req == nil || bc.Req.ID == "" || !p.uiConfig().Features.ConversationEnabled {
 		return nil
 	}
-	label := "💬 Notes"
+	label := "Conversations"
 	if bc.Req.HasNotes {
-		label = "💬 Notes •"
+		label = "Conversations •"
 	}
 	return map[string]models.InlineKeyboardButton{
-		config.ActionNotes: {
+		config.ActionConversation: {
 			Text:         label,
 			CallbackData: EncodeActionCallback(p.ID(), bc.Req.ID, bc.Filter, bc.Page),
 		},
@@ -107,7 +146,7 @@ func (p *ConversationsProvider) TicketButtons(bc TicketButtonContext) map[string
 // Handle dispatches timeline pagination, entry viewing, entry file downloads, add note, and reply flows.
 func (p *ConversationsProvider) Handle(ctx context.Context, ac *ActionContext) {
 	ui := p.uiConfig()
-	if !ui.Features.NotesEnabled {
+	if !ui.Features.ConversationEnabled {
 		p.answerDisabled(ctx, ac)
 		return
 	}
@@ -165,7 +204,7 @@ func (p *ConversationsProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.renderEntryDetail(ctx, ac, kind, entryID, tlPage)
 
 	case strings.HasPrefix(ac.Sub, "f:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -202,7 +241,7 @@ func (p *ConversationsProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.renderEntryAttachmentPicker(ctx, ac, kind, entryID, tlPage, attPage, returnPage)
 
 	case strings.HasPrefix(ac.Sub, "fx:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -220,7 +259,7 @@ func (p *ConversationsProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.downloadEntryAttachmentByIndex(ctx, ac, kind, entryID, idx)
 
 	case strings.HasPrefix(ac.Sub, "fi:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -238,7 +277,7 @@ func (p *ConversationsProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.downloadEntryInlineImage(ctx, ac, kind, entryID, imgIdx)
 
 	case strings.HasPrefix(ac.Sub, "fall:"):
-		if !ui.Features.AttachmentsEnabled {
+		if !ui.Features.FilesEnabled {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -255,33 +294,51 @@ func (p *ConversationsProvider) Handle(ctx context.Context, ac *ActionContext) {
 		}
 		p.downloadEntryBatch(ctx, ac, kind, entryID, attPage)
 
-	case ac.Sub == "add":
-		if !ui.Features.NotesAddNote {
+	case ac.Sub == "add" || strings.HasPrefix(ac.Sub, "add:"):
+		if !ui.Features.ConversationAddNote {
 			p.answerDisabled(ctx, ac)
 			return
 		}
-		p.startAddNote(ctx, ac)
+		tlPage := 1
+		if strings.HasPrefix(ac.Sub, "add:") {
+			parsed, err := strconv.Atoi(strings.TrimPrefix(ac.Sub, "add:"))
+			if err != nil || parsed < 1 {
+				p.answerInvalid(ctx, ac)
+				return
+			}
+			tlPage = parsed
+		}
+		p.startAddNote(ctx, ac, tlPage)
 
 	case ac.Sub == "vis":
-		if !ui.Features.NotesAddNote {
+		if !ui.Features.ConversationAddNote {
 			p.answerDisabled(ctx, ac)
 			return
 		}
 		p.toggleNoteVisibility(ctx, ac)
 
 	case ac.Sub == "rp":
-		if !ui.Features.NotesReply {
+		if !ui.Features.ConversationReply {
 			p.answerDisabled(ctx, ac)
 			return
 		}
 		p.startReply(ctx, ac, 0, "", 1)
 
 	case strings.HasPrefix(ac.Sub, "rp:"):
-		if !ui.Features.NotesReply {
+		if !ui.Features.ConversationReply {
 			p.answerDisabled(ctx, ac)
 			return
 		}
 		parts := strings.Split(strings.TrimPrefix(ac.Sub, "rp:"), ":")
+		if len(parts) == 1 {
+			tlPage, err := strconv.Atoi(parts[0])
+			if err != nil || tlPage < 1 {
+				p.answerInvalid(ctx, ac)
+				return
+			}
+			p.startReply(ctx, ac, 0, "", tlPage)
+			return
+		}
 		if len(parts) != 2 {
 			p.answerInvalid(ctx, ac)
 			return
@@ -295,14 +352,14 @@ func (p *ConversationsProvider) Handle(ctx context.Context, ac *ActionContext) {
 		p.startReply(ctx, ac, kind, entryID, tlPage)
 
 	case ac.Sub == "snd":
-		if !ui.Features.NotesReply {
+		if !ui.Features.ConversationReply {
 			p.answerDisabled(ctx, ac)
 			return
 		}
 		p.confirmSendReply(ctx, ac)
 
 	case ac.Sub == "edt":
-		if !ui.Features.NotesReply {
+		if !ui.Features.ConversationReply {
 			p.answerDisabled(ctx, ac)
 			return
 		}
@@ -355,11 +412,19 @@ func (p *ConversationsProvider) renderTimelineFor(
 	bannerHTML string,
 	handleSDPErr func(ctx context.Context, err error),
 ) {
+	ui := p.uiConfig()
+	cacheTTL := ui.Features.ConversationCacheTTL
 	if forceRefresh {
 		p.cache.ClearTicket(userID, ticketID)
 	}
 
-	res, ok := p.cache.Get(userID, ticketID)
+	var (
+		res *sdp.TimelineListResult
+		ok  bool
+	)
+	if cacheTTL > 0 {
+		res, ok = p.cache.Get(userID, ticketID)
+	}
 	if !ok {
 		var err error
 		res, err = p.sdp.ListTimeline(ctx, token, ticketID)
@@ -367,7 +432,9 @@ func (p *ConversationsProvider) renderTimelineFor(
 			handleSDPErr(ctx, err)
 			return
 		}
-		p.cache.Put(userID, ticketID, res)
+		if cacheTTL > 0 {
+			p.cache.Put(userID, ticketID, res, cacheTTL)
+		}
 	}
 
 	total := len(res.Entries)
@@ -394,7 +461,6 @@ func (p *ConversationsProvider) renderTimelineFor(
 		text = bannerHTML + "\n\n" + text
 	}
 
-	ui := p.uiConfig()
 	var rows [][]models.InlineKeyboardButton
 
 	// Zone 1: Timeline entry rows (1 per row)
@@ -420,37 +486,37 @@ func (p *ConversationsProvider) renderTimelineFor(
 		rows = append(rows, navRow)
 	}
 
-	// Zone 3: Configurable Note List action grid (default: [["add_note", "reply"]])
+	// Zone 3: Configurable Conversation List action grid (default: [["add_note"], ["reply"]])
 	catalog := map[string]ButtonResolver{
 		config.ActionAddNote: func() *models.InlineKeyboardButton {
-			if !ui.Features.NotesAddNote {
+			if !ui.Features.ConversationAddNote {
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text:         "➕ Add Note",
-				CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, "add"),
+				Text:         "+ Add Note",
+				CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("add:%d", tlPage)),
 			}
 		},
 		config.ActionReply: func() *models.InlineKeyboardButton {
-			if !ui.Features.NotesReply {
+			if !ui.Features.ConversationReply {
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text:         "📧 Reply",
-				CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, "rp"),
+				Text:         "Reply",
+				CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("rp:%d", tlPage)),
 			}
 		},
 	}
-	rows = append(rows, BuildActionGrid(ui, config.ScreenNoteList, ui.ScreenGrid(config.ScreenNoteList), catalog)...)
+	rows = append(rows, BuildActionGrid(ui, config.ScreenConversationList, ui.ScreenGrid(config.ScreenConversationList), catalog)...)
 
 	// Zone 4: Standardized bottom navigation footer
 	rows = append(rows, []models.InlineKeyboardButton{
 		{
-			Text:         ui.Label(config.ScreenNoteList, config.LabelKeyRefresh, "Refresh •"),
+			Text:         ui.Label(config.ScreenConversationList, config.LabelKeyRefresh, "Refresh •"),
 			CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("r:%d", tlPage)),
 		},
 		{
-			Text:         ui.Label(config.ScreenNoteList, config.LabelKeyBack, "« Back to Ticket"),
+			Text:         ui.Label(config.ScreenConversationList, config.LabelKeyBack, "« Back to Ticket"),
 			CallbackData: EncodeDetailCallback(ticketID, filter, page),
 		},
 	})
@@ -498,7 +564,28 @@ func (p *ConversationsProvider) renderEntryDetailFor(
 	knownURL := p.lookupCachedContentURL(userID, ticketID, kind, entryID)
 	detail, err := p.sdp.GetTimelineDetail(ctx, token, ticketID, kind, entryID, knownURL)
 	if err != nil {
-		handleSDPErr(ctx, err)
+		if sdp.IsAuthError(err) {
+			handleSDPErr(ctx, err)
+			return
+		}
+		p.logger.Error("failed to load conversation entry detail", "ticket_id", ticketID, "entry_id", entryID, "err", err)
+		errKB := &models.InlineKeyboardMarkup{
+			InlineKeyboard: [][]models.InlineKeyboardButton{
+				{
+					{
+						Text:         p.uiConfig().Label(config.ScreenConversationDetail, config.LabelKeyBack, "« Back to Conversations"),
+						CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", max(tlPage, 1))),
+					},
+				},
+				{
+					{
+						Text:         "« Back to Ticket",
+						CallbackData: EncodeDetailCallback(ticketID, filter, page),
+					},
+				},
+			},
+		}
+		EditOrSendMessage(ctx, b, chatID, editMessageID, "⚠️ Failed to load this message from SupportCenter Plus. Please try again.", errKB)
 		return
 	}
 
@@ -509,12 +596,12 @@ func (p *ConversationsProvider) renderEntryDetailFor(
 
 	// Zone 3: Configurable Note Detail action grid (default: [["attachments"], ["reply"]])
 	catalog := map[string]ButtonResolver{
-		config.ActionAttachments: func() *models.InlineKeyboardButton {
-			if !ui.Features.AttachmentsEnabled || len(items) == 0 {
+		config.ActionFiles: func() *models.InlineKeyboardButton {
+			if !ui.Features.FilesEnabled || len(items) == 0 {
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: fmt.Sprintf("📎 Files (%d)", len(items)),
+				Text: fmt.Sprintf("Files (%d)", len(items)),
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page,
 					fmt.Sprintf("f:%s:%d", ref, tlPage),
@@ -522,11 +609,11 @@ func (p *ConversationsProvider) renderEntryDetailFor(
 			}
 		},
 		config.ActionReply: func() *models.InlineKeyboardButton {
-			if !ui.Features.NotesReply {
+			if !ui.Features.ConversationReply {
 				return nil
 			}
 			return &models.InlineKeyboardButton{
-				Text: "📧 Reply",
+				Text: "Reply",
 				CallbackData: EncodeActionSubCallback(
 					p.ID(), ticketID, filter, page,
 					fmt.Sprintf("rp:%s:%d", ref, tlPage),
@@ -534,19 +621,31 @@ func (p *ConversationsProvider) renderEntryDetailFor(
 			}
 		},
 	}
-	rows := BuildActionGrid(ui, config.ScreenNoteDetail, ui.ScreenGrid(config.ScreenNoteDetail), catalog)
+	rows := BuildActionGrid(ui, config.ScreenConversationDetail, ui.ScreenGrid(config.ScreenConversationDetail), catalog)
 
-	// Zone 4: Navigation footer
-	rows = append(rows, []models.InlineKeyboardButton{
-		{
-			Text:         ui.Label(config.ScreenNoteDetail, config.LabelKeyBack, "« Back to Notes"),
-			CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", tlPage)),
+	// Zone 4: Unified 2-row detail navigation footer (matching Task Detail)
+	rows = append(rows,
+		[]models.InlineKeyboardButton{
+			{
+				Text: ui.Label(config.ScreenConversationDetail, config.LabelKeyRefresh, "Refresh •"),
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("v:%s:%d", ref, tlPage),
+				),
+			},
+			{
+				Text: ui.Label(config.ScreenConversationDetail, config.LabelKeyBack, "« Back to Conversations"),
+				CallbackData: EncodeActionSubCallback(
+					p.ID(), ticketID, filter, page, fmt.Sprintf("p:%d", tlPage),
+				),
+			},
 		},
-		{
-			Text:         "« Back to Ticket",
-			CallbackData: EncodeDetailCallback(ticketID, filter, page),
+		[]models.InlineKeyboardButton{
+			{
+				Text:         "« Back to Ticket",
+				CallbackData: EncodeDetailCallback(ticketID, filter, page),
+			},
 		},
-	})
+	)
 
 	EditOrSendMessage(ctx, b, chatID, editMessageID, text, &models.InlineKeyboardMarkup{InlineKeyboard: rows})
 }
@@ -602,7 +701,7 @@ func (p *ConversationsProvider) renderEntryAttachmentPicker(
 		BackCB:            EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("v:%s:%d", ref, tlPage)),
 		BackLabel:         "« Back to Message",
 		SecondaryBackCB:   EncodeActionSubCallback(p.ID(), ac.TicketID, ac.Filter, ac.Page, fmt.Sprintf("p:%d", tlPage)),
-		SecondaryBackText: "« Back to Notes",
+		SecondaryBackText: "« Back to Conversations",
 	})
 
 	EditOrSendMessage(ctx, ac.Bot, ac.ChatID, ac.MessageID, text, kb)
@@ -696,19 +795,19 @@ func (p *ConversationsProvider) deliverEntryItems(ctx context.Context, ac *Actio
 	)
 }
 
-func (p *ConversationsProvider) startAddNote(ctx context.Context, ac *ActionContext) {
+func (p *ConversationsProvider) startAddNote(ctx context.Context, ac *ActionContext, tlPage int) {
 	_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 		CallbackQueryID: ac.Callback.ID,
 	})
 
-	public := p.uiConfig().Flows.NotesDefaultVisibility == config.NoteVisibilityPublic
+	public := p.uiConfig().Flows.ConversationDefaultVisibility == config.NoteVisibilityPublic
 	ac.Dialogs.Set(ac.Tech.TelegramUserID, &PendingDialog{
 		ActionID:      p.ID(),
 		Step:          stepNoteAddText,
 		TicketID:      ac.TicketID,
 		Filter:        ac.Filter,
 		Page:          ac.Page,
-		TaskPage:      1,
+		TaskPage:      max(tlPage, 1),
 		Public:        public,
 		ChatID:        ac.ChatID,
 		EditMessageID: ac.MessageID,
@@ -775,14 +874,14 @@ func (p *ConversationsProvider) startReply(ctx context.Context, ac *ActionContex
 
 	toEmails := []string{requesterEmail}
 	var ccEmails []string
-	replySubject := sdp.FormatReplySubject(ac.TicketID, req.Subject, p.uiConfig().Flows.NotesReplyIDDelimiter)
+	replySubject := sdp.FormatReplySubject(ac.TicketID, req.Subject, p.uiConfig().Flows.ConversationReplyIDDelimiter)
 
 	if refKind == sdp.TimelineKindConversation && refID != "" {
 		knownURL := p.lookupCachedContentURL(ac.Tech.TelegramUserID, ac.TicketID, refKind, refID)
 		if detail, dErr := p.sdp.GetTimelineDetail(ctx, ac.Token, ac.TicketID, refKind, refID, knownURL); dErr == nil && detail != nil {
 			ccEmails = filterCCEmails(detail.CC, toEmails)
 			if strings.TrimSpace(detail.Entry.Subject) != "" {
-				replySubject = sdp.FormatReplySubject(ac.TicketID, detail.Entry.Subject, p.uiConfig().Flows.NotesReplyIDDelimiter)
+				replySubject = sdp.FormatReplySubject(ac.TicketID, detail.Entry.Subject, p.uiConfig().Flows.ConversationReplyIDDelimiter)
 			}
 		} else if dErr != nil && sdp.IsAuthError(dErr) {
 			_, _ = ac.Bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
@@ -927,6 +1026,10 @@ func (p *ConversationsProvider) cancelDialogCallback(ctx context.Context, ac *Ac
 		)
 		return
 	}
+	tlPage := 1
+	if existed && dlg.TaskPage > 1 {
+		tlPage = dlg.TaskPage
+	}
 	p.renderTimelineFor(
 		ctx,
 		ac.Bot,
@@ -937,7 +1040,7 @@ func (p *ConversationsProvider) cancelDialogCallback(ctx context.Context, ac *Ac
 		ac.TicketID,
 		ac.Filter,
 		ac.Page,
-		1,
+		tlPage,
 		0,
 		false,
 		"",
@@ -947,7 +1050,7 @@ func (p *ConversationsProvider) cancelDialogCallback(ctx context.Context, ac *Ac
 
 // HandleText processes follow-up text messages for Add Note and Reply dialogs.
 func (p *ConversationsProvider) HandleText(ctx context.Context, tc *TextContext) {
-	if tc.Dialog == nil || !p.uiConfig().Features.NotesEnabled {
+	if tc.Dialog == nil || !p.uiConfig().Features.ConversationEnabled {
 		tc.Dialogs.Clear(tc.Tech.TelegramUserID)
 		return
 	}
@@ -955,13 +1058,13 @@ func (p *ConversationsProvider) HandleText(ctx context.Context, tc *TextContext)
 	ui := p.uiConfig()
 	switch tc.Dialog.Step {
 	case stepNoteAddText:
-		if !ui.Features.NotesAddNote {
+		if !ui.Features.ConversationAddNote {
 			tc.Dialogs.Clear(tc.Tech.TelegramUserID)
 			return
 		}
 		p.handleAddNoteText(ctx, tc)
 	case stepReplyText:
-		if !ui.Features.NotesReply {
+		if !ui.Features.ConversationReply {
 			tc.Dialogs.Clear(tc.Tech.TelegramUserID)
 			return
 		}
@@ -1059,7 +1162,7 @@ func (p *ConversationsProvider) handleReplyText(ctx context.Context, tc *TextCon
 		return
 	}
 
-	if p.uiConfig().Flows.NotesConfirmReply {
+	if p.uiConfig().Flows.ConversationConfirmReply {
 		dlg := *tc.Dialog
 		dlg.Step = stepReplyConfirm
 		dlg.Draft = body
@@ -1156,7 +1259,7 @@ func (p *ConversationsProvider) HandleCancel(ctx context.Context, tc *TextContex
 		tc.Dialog.TicketID,
 		tc.Dialog.Filter,
 		tc.Dialog.Page,
-		1,
+		max(tc.Dialog.TaskPage, 1),
 		0,
 		false,
 		"",
@@ -1192,11 +1295,11 @@ func (p *ConversationsProvider) replyPreviewKeyboard(ticketID string, filter sdp
 		InlineKeyboard: [][]models.InlineKeyboardButton{
 			{
 				{
-					Text:         "✅ Send",
+					Text:         "Send",
 					CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, "snd"),
 				},
 				{
-					Text:         "✏️ Edit",
+					Text:         "Edit",
 					CallbackData: EncodeActionSubCallback(p.ID(), ticketID, filter, page, "edt"),
 				},
 			},
@@ -1224,7 +1327,7 @@ func (p *ConversationsProvider) cancelDialogKeyboard(ticketID string, filter sdp
 }
 
 func (p *ConversationsProvider) lookupCachedContentURL(userID int64, ticketID string, kind sdp.TimelineKind, entryID string) string {
-	if kind != sdp.TimelineKindConversation {
+	if kind != sdp.TimelineKindConversation || p.uiConfig().Features.ConversationCacheTTL <= 0 {
 		return ""
 	}
 	res, ok := p.cache.Get(userID, ticketID)

@@ -226,7 +226,7 @@ func (r *Router) renderList(
 		}
 		listCatalog := make(map[string]ButtonResolver)
 		for _, lp := range r.listActionOrder {
-			if lp == nil || !r.isListModuleEnabled(lp.ID()) {
+			if lp == nil || !r.isProviderEnabled(lp) {
 				continue
 			}
 			for key, btn := range lp.ListButtons(lbc) {

@@ -121,34 +121,6 @@ type UserCacheClearer interface {
 	ClearUserCache(userID int64)
 }
 
-func (r *Router) isDetailModuleEnabled(routeID string) bool {
-	ui := r.uiConfig()
-	switch routeID {
-	case ActionRouteTasks:
-		return ui.Features.TasksEnabled
-	case ActionRouteAttachments:
-		return ui.Features.AttachmentsEnabled
-	case ActionRouteTicketEdit:
-		return ui.Features.TicketEditEnabled
-	case ActionRouteNotes:
-		return ui.Features.NotesEnabled
-	case ActionRouteResolution:
-		return ui.Features.ResolutionEnabled
-	default:
-		return true
-	}
-}
-
-func (r *Router) isListModuleEnabled(routeID string) bool {
-	ui := r.uiConfig()
-	switch routeID {
-	case ListRouteCreateTicket:
-		return ui.Features.TicketCreateEnabled
-	default:
-		return true
-	}
-}
-
 func (r *Router) handleDetailCallback(ctx context.Context, b *tgbot.Bot, update *models.Update) {
 	if update.CallbackQuery == nil {
 		return
@@ -182,7 +154,17 @@ func (r *Router) handleDetailCallback(ctx context.Context, b *tgbot.Bot, update 
 
 	req, err := r.sdp.GetRequest(ctx, sess.Token, ticketID)
 	if err != nil {
-		r.handleSDPError(ctx, b, chatID, messageID, sess.Record.TelegramUserID, err)
+		backKB := &models.InlineKeyboardMarkup{
+			InlineKeyboard: [][]models.InlineKeyboardButton{
+				{
+					{
+						Text:         ui.Label(config.ScreenTicketDetail, config.LabelKeyBack, "« Back to List"),
+						CallbackData: EncodeListCallback(filter, page),
+					},
+				},
+			},
+		}
+		r.handleSDPErrorWithKeyboard(ctx, b, chatID, messageID, sess.Record.TelegramUserID, err, backKB)
 		return
 	}
 
@@ -197,7 +179,7 @@ func (r *Router) handleDetailCallback(ctx context.Context, b *tgbot.Bot, update 
 	}
 	catalog := make(map[string]ButtonResolver)
 	for _, provider := range r.actionOrder {
-		if provider == nil || !r.isDetailModuleEnabled(provider.ID()) {
+		if provider == nil || !r.isProviderEnabled(provider) {
 			continue
 		}
 		for key, btn := range provider.TicketButtons(bc) {
@@ -247,7 +229,7 @@ func (r *Router) handleDetailActionCallback(ctx context.Context, b *tgbot.Bot, u
 	}
 
 	provider, exists := r.actionProviders[actionID]
-	if !exists || !r.isDetailModuleEnabled(actionID) {
+	if !exists || !r.isProviderEnabled(provider) {
 		_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 			CallbackQueryID: update.CallbackQuery.ID,
 			Text:            "This module is not enabled.",
@@ -277,7 +259,17 @@ func (r *Router) handleDetailActionCallback(ctx context.Context, b *tgbot.Bot, u
 		Dialogs:             r.dialogs,
 		InvalidateListCache: func() { r.InvalidateUserListCache(sess.Record.TelegramUserID) },
 		HandleSDPErr: func(errCtx context.Context, err error) {
-			r.handleSDPError(errCtx, b, chatID, messageID, sess.Record.TelegramUserID, err)
+			backKB := &models.InlineKeyboardMarkup{
+				InlineKeyboard: [][]models.InlineKeyboardButton{
+					{
+						{
+							Text:         "« Back to Ticket",
+							CallbackData: EncodeDetailCallback(ticketID, filter, page),
+						},
+					},
+				},
+			}
+			r.handleSDPErrorWithKeyboard(errCtx, b, chatID, messageID, sess.Record.TelegramUserID, err, backKB)
 		},
 	}
 
@@ -302,7 +294,7 @@ func (r *Router) handleListActionCallback(ctx context.Context, b *tgbot.Bot, upd
 	}
 
 	provider, exists := r.listProviders[actionID]
-	if !exists || !r.isListModuleEnabled(actionID) {
+	if !exists || !r.isProviderEnabled(provider) {
 		_, _ = b.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{
 			CallbackQueryID: update.CallbackQuery.ID,
 			Text:            "This action is not enabled.",
@@ -331,7 +323,17 @@ func (r *Router) handleListActionCallback(ctx context.Context, b *tgbot.Bot, upd
 		Dialogs:             r.dialogs,
 		InvalidateListCache: func() { r.InvalidateUserListCache(sess.Record.TelegramUserID) },
 		HandleSDPErr: func(errCtx context.Context, err error) {
-			r.handleSDPError(errCtx, b, chatID, messageID, sess.Record.TelegramUserID, err)
+			backKB := &models.InlineKeyboardMarkup{
+				InlineKeyboard: [][]models.InlineKeyboardButton{
+					{
+						{
+							Text:         "« Back to List",
+							CallbackData: EncodeListCallback(filter, page),
+						},
+					},
+				},
+			}
+			r.handleSDPErrorWithKeyboard(errCtx, b, chatID, messageID, sess.Record.TelegramUserID, err, backKB)
 		},
 	}
 
@@ -339,13 +341,27 @@ func (r *Router) handleListActionCallback(ctx context.Context, b *tgbot.Bot, upd
 }
 
 func (r *Router) handleSDPError(ctx context.Context, b *tgbot.Bot, chatID int64, editMessageID int, userID int64, err error) {
+	r.handleSDPErrorWithKeyboard(ctx, b, chatID, editMessageID, userID, err, nil)
+}
+
+func (r *Router) handleSDPErrorWithKeyboard(
+	ctx context.Context,
+	b *tgbot.Bot,
+	chatID int64,
+	editMessageID int,
+	userID int64,
+	err error,
+	fallbackKB *models.InlineKeyboardMarkup,
+) {
 	r.logger.Error("SupportCenter API error", "telegram_user_id", userID, "err", err)
 
 	msg := "⚠️ Failed to fetch data from SupportCenter Plus. Please try again."
+	kb := fallbackKB
 	if sdp.IsAuthError(err) {
 		r.InvalidateUserListCache(userID)
 		msg = "🔒 Your SupportCenter Plus API token was rejected or lacks permission.\n\nPlease re-authenticate with <code>/auth &lt;new_token&gt;</code>."
+		kb = nil
 	}
 
-	EditOrSendMessage(ctx, b, chatID, editMessageID, msg, nil)
+	EditOrSendMessage(ctx, b, chatID, editMessageID, msg, kb)
 }

@@ -20,26 +20,28 @@ import (
 )
 
 const testFixtureConfigJSON = `{
-  "ticket_statuses": [
-    { "name": "Открыта", "emoji": "🟢" },
-    { "name": "Назначена", "emoji": "🔵" },
-    { "name": "В работе", "emoji": "🔧" },
-    { "name": "Приостановлена", "emoji": "🟡" },
-    { "name": "Выполнена", "emoji": "✅", "terminal": true },
-    { "name": "Закрыта", "emoji": "⚫", "terminal": true },
-    { "name": "Отменена", "emoji": "❌", "terminal": true }
-  ],
-  "task_statuses": {
-    "initial": "Открыта",
-    "completed": "Выполнена",
-    "options": [
-      { "code": "op", "name": "Открыта", "emoji": "🟢" },
-      { "code": "ip", "name": "В работе", "emoji": "🔧" },
-      { "code": "oh", "name": "Приостановлена", "emoji": "🟡" },
-      { "code": "cm", "name": "Выполнена", "emoji": "✅", "terminal": true },
-      { "code": "cl", "name": "Закрыта", "emoji": "⚫", "terminal": true },
-      { "code": "cn", "name": "Отменена", "emoji": "❌", "terminal": true }
-    ]
+  "statuses": {
+    "tickets": [
+      { "name": "Открыта", "emoji": "🟢" },
+      { "name": "Назначена", "emoji": "🔵" },
+      { "name": "В работе", "emoji": "🔧" },
+      { "name": "Приостановлена", "emoji": "🟡" },
+      { "name": "Выполнена", "emoji": "✅", "terminal": true },
+      { "name": "Закрыта", "emoji": "⚫", "terminal": true },
+      { "name": "Отменена", "emoji": "❌", "terminal": true }
+    ],
+    "tasks": {
+      "initial": "Открыта",
+      "completed": "Выполнена",
+      "options": [
+        { "code": "op", "name": "Открыта", "emoji": "🟢" },
+        { "code": "ip", "name": "В работе", "emoji": "🔧" },
+        { "code": "oh", "name": "Приостановлена", "emoji": "🟡" },
+        { "code": "cm", "name": "Выполнена", "emoji": "✅", "terminal": true },
+        { "code": "cl", "name": "Закрыта", "emoji": "⚫", "terminal": true },
+        { "code": "cn", "name": "Отменена", "emoji": "❌", "terminal": true }
+      ]
+    }
   }
 }`
 
@@ -1711,17 +1713,19 @@ func TestRouter_TemplateSpecificDetailFields(t *testing.T) {
 
 	// Custom English/international instance config proving zero hardcoded statuses or templates
 	customCfg, err := config.ParseInstanceConfig([]byte(`{
-		"ticket_statuses": [
-			{"name": "Triaged", "emoji": "🟣"},
-			{"name": "Archived", "emoji": "⬛", "terminal": true}
-		],
-		"task_statuses": {
-			"initial": "Todo",
-			"completed": "Shipped",
-			"options": [
-				{"code": "td", "name": "Todo", "emoji": "🟣"},
-				{"code": "sh", "name": "Shipped", "emoji": "🚀", "terminal": true}
-			]
+		"statuses": {
+			"tickets": [
+				{"name": "Triaged", "emoji": "🟣"},
+				{"name": "Archived", "emoji": "⬛", "terminal": true}
+			],
+			"tasks": {
+				"initial": "Todo",
+				"completed": "Shipped",
+				"options": [
+					{"code": "td", "name": "Todo", "emoji": "🟣"},
+					{"code": "sh", "name": "Shipped", "emoji": "🚀", "terminal": true}
+				]
+			}
 		},
 		"templates": {
 			"301": {
@@ -2021,38 +2025,42 @@ func TestRouter_DeclarativeLayoutsFeaturesAndFlows(t *testing.T) {
 	ctx := context.Background()
 
 	customCfg, err := config.ParseInstanceConfig([]byte(`{
-		"ticket_statuses": [
-			{"id": "2", "name": "Open", "internal_name": "Open", "emoji": "🟢"},
-			{"id": "6", "name": "Working", "internal_name": "In Progress", "emoji": "🔧"},
-			{"id": "4", "name": "Done", "internal_name": "Resolved", "emoji": "✅", "terminal": true}
-		],
-		"features": {
+		"statuses": {
+			"tickets": [
+				{"id": "2", "name": "Open", "internal_name": "Open", "emoji": "🟢"},
+				{"id": "6", "name": "Working", "internal_name": "In Progress", "emoji": "🔧"},
+				{"id": "4", "name": "Done", "internal_name": "Resolved", "emoji": "✅", "terminal": true}
+			]
+		},
+		"core": {
 			"ticket_list": {
 				"filters": ["grp", "my"],
-				"default_filter": "grp"
-			},
-			"tasks": {
-				"delete": false
+				"default_filter": "grp",
+				"layout": [
+					["add_ticket"]
+				]
 			}
 		},
-		"flows": {
+		"modules": {
 			"tasks": {
-				"mark_done_require_description": false,
-				"after_create": "task_list"
+				"capabilities": {
+					"delete": false
+				},
+				"flows": {
+					"mark_done_require_description": false,
+					"after_create": "task_list"
+				},
+				"layouts": {
+					"task_detail": [
+						["mark_done", "status"]
+					]
+				}
 			}
 		},
-		"layouts": {
-			"ticket_list": [
-				["add_ticket"]
-			],
-			"task_detail": [
-				["mark_done", "status"]
-			],
-			"labels": {
-				"add_ticket": "➕ New Request",
-				"task_detail.mark_done": "✅ Quick Complete",
-				"filter.grp": "Team Queue"
-			}
+		"labels": {
+			"add_ticket": "➕ New Request",
+			"task_detail.mark_done": "✅ Quick Complete",
+			"filter.grp": "Team Queue"
 		}
 	}`))
 	if err != nil {
@@ -2209,10 +2217,10 @@ func TestRouter_DeclarativeLayoutsFeaturesAndFlows(t *testing.T) {
 		return lastEditTxt
 	}
 
-	// 2. Flattened task_detail shows "✅ Quick Complete" and "🔄 Status" directly (no "✏️ Edit"),
+	// 2. Flattened task_detail shows "✅ Quick Complete" and "Status" directly (no "Edit"),
 	// and Status Picker's Back button returns directly to Task Detail ("v:801:1") instead of Edit Menu ("ed:801:1")
 	detTxt := sendCB(2, EncodeActionSubCallback("tsk", "700", sdp.FilterMyGroups, 1, "v:801:1"))
-	if !strings.Contains(detTxt, "✅ Quick Complete") || !strings.Contains(detTxt, "🔄 Status") || strings.Contains(detTxt, "✏️ Edit") {
+	if !strings.Contains(detTxt, "✅ Quick Complete") || !strings.Contains(detTxt, `"text":"Status"`) || strings.Contains(detTxt, `"text":"Edit"`) {
 		t.Fatalf("expected flattened task_detail layout with custom label, got: %s", detTxt)
 	}
 	pickerTxt := sendCB(3, EncodeActionSubCallback("tsk", "700", sdp.FilterMyGroups, 1, "st:801:1"))
