@@ -1745,72 +1745,33 @@ func (p *TasksProvider) downloadTaskBatch(ctx context.Context, ac *ActionContext
 	}
 	items := CollectTaskMediaItems(task, p.sdp.BaseURL())
 	batch := BatchItemsForDownloadAll(items, attPage, p.perPage)
-	for _, item := range batch {
-		if item.Kind == MediaKindInlineImage {
-			if !p.deliverTaskInlineImage(ctx, ac, taskID, item.InlineImage) {
-				return
-			}
-		} else {
-			if !p.deliverTaskAttachment(ctx, ac, taskID, item.Attachment) {
-				return
-			}
-		}
-	}
+	p.deliverTaskItems(ctx, ac, taskID, batch)
 }
 
-func (p *TasksProvider) deliverTaskAttachment(ctx context.Context, ac *ActionContext, taskID string, att sdpapi.Attachment) bool {
-	ui := p.uiConfig()
-	label := MediaItemShortName(MediaItem{Kind: MediaKindAttachment, Attachment: att})
-	file, err := p.sdp.DownloadTaskAttachment(ctx, ac.Token, ac.TicketID, taskID, att)
-	if err != nil {
-		HandleMediaDownloadError(
-			ctx,
-			ac.Bot,
-			ac.ChatID,
-			ui,
-			label,
-			p.sdp.TicketWebURL(ac.TicketID),
-			err,
-			ac.HandleSDPErr,
-			p.logger,
-		)
-		return !sdp.IsAuthError(err)
-	}
-	icon := attachmentEmoji(file.Filename, file.ContentType)
-	caption := FormatMediaCaption(icon, file.Filename, fmt.Sprintf("Task #%s (Ticket #%s)", taskID, ac.TicketID))
-	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
-		p.logger.Error("failed to send task attachment to telegram", "ticket_id", ac.TicketID, "task_id", taskID, "filename", file.Filename, "err", err)
-	}
-	return true
+func (p *TasksProvider) deliverTaskAttachment(ctx context.Context, ac *ActionContext, taskID string, att sdpapi.Attachment) {
+	p.deliverTaskItems(ctx, ac, taskID, []MediaItem{{Kind: MediaKindAttachment, Attachment: att}})
 }
 
-func (p *TasksProvider) deliverTaskInlineImage(ctx context.Context, ac *ActionContext, taskID string, img format.InlineImage) bool {
-	ui := p.uiConfig()
-	label := MediaItemShortName(MediaItem{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img})
-	file, err := p.sdp.DownloadInlineImage(ctx, ac.Token, img.Src, img.Index)
-	if err != nil {
-		HandleMediaDownloadError(
-			ctx,
-			ac.Bot,
-			ac.ChatID,
-			ui,
-			label,
-			p.sdp.TicketWebURL(ac.TicketID),
-			err,
-			ac.HandleSDPErr,
-			p.logger,
-		)
-		return !sdp.IsAuthError(err)
-	}
-	display := fmt.Sprintf("Inline Image #%d", img.Index)
-	if img.Alt != "" {
-		display = fmt.Sprintf("Inline Image #%d (%s)", img.Index, img.Alt)
-	}
-	caption := FormatMediaCaption("🖼", display, fmt.Sprintf("Task #%s (Ticket #%s)", taskID, ac.TicketID))
-	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
-		p.logger.Error("failed to send task inline image to telegram", "ticket_id", ac.TicketID, "task_id", taskID, "index", img.Index, "err", err)
-	}
-	return true
+func (p *TasksProvider) deliverTaskInlineImage(ctx context.Context, ac *ActionContext, taskID string, img format.InlineImage) {
+	p.deliverTaskItems(ctx, ac, taskID, []MediaItem{{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img}})
+}
+
+func (p *TasksProvider) deliverTaskItems(ctx context.Context, ac *ActionContext, taskID string, items []MediaItem) {
+	DeliverMediaItems(
+		ctx,
+		ac,
+		p.uiConfig(),
+		items,
+		fmt.Sprintf("Task #%s (Ticket #%s)", taskID, ac.TicketID),
+		p.sdp.TicketWebURL(ac.TicketID),
+		func(dlCtx context.Context, item MediaItem) (*sdp.DownloadedFile, error) {
+			if item.Kind == MediaKindInlineImage {
+				return p.sdp.DownloadInlineImage(dlCtx, ac.Token, item.InlineImage.Src, item.ImageIndex)
+			}
+			return p.sdp.DownloadTaskAttachment(dlCtx, ac.Token, ac.TicketID, taskID, item.Attachment)
+		},
+		p.logger,
+	)
 }
 
 func (p *TasksProvider) sendMissingTaskMediaNotice(ctx context.Context, ac *ActionContext, taskID, label string) {

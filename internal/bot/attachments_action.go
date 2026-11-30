@@ -288,76 +288,33 @@ func (p *AttachmentsProvider) downloadBatch(ctx context.Context, ac *ActionConte
 
 	items := CollectRequestMediaItems(req, p.sdp.BaseURL())
 	batch := BatchItemsForDownloadAll(items, attPage, p.perPage)
-	for _, item := range batch {
-		if item.Kind == MediaKindInlineImage {
-			if !p.deliverTicketInlineImage(ctx, ac, item.InlineImage) {
-				return
-			}
-		} else {
-			if !p.deliverTicketAttachment(ctx, ac, item.Attachment) {
-				return
-			}
-		}
-	}
+	p.deliverTicketItems(ctx, ac, batch)
 }
 
-// deliverTicketAttachment downloads and sends a single request attachment; returns false only on auth error.
-func (p *AttachmentsProvider) deliverTicketAttachment(ctx context.Context, ac *ActionContext, att sdpapi.Attachment) bool {
-	ui := p.uiConfig()
-	label := MediaItemShortName(MediaItem{Kind: MediaKindAttachment, Attachment: att})
-	file, err := p.sdp.DownloadRequestAttachment(ctx, ac.Token, ac.TicketID, att)
-	if err != nil {
-		HandleMediaDownloadError(
-			ctx,
-			ac.Bot,
-			ac.ChatID,
-			ui,
-			label,
-			p.sdp.TicketWebURL(ac.TicketID),
-			err,
-			ac.HandleSDPErr,
-			p.logger,
-		)
-		return !sdp.IsAuthError(err)
-	}
-
-	icon := attachmentEmoji(file.Filename, file.ContentType)
-	caption := FormatMediaCaption(icon, file.Filename, "Ticket #"+ac.TicketID)
-	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
-		p.logger.Error("failed to send ticket attachment to telegram", "ticket_id", ac.TicketID, "filename", file.Filename, "err", err)
-	}
-	return true
+func (p *AttachmentsProvider) deliverTicketAttachment(ctx context.Context, ac *ActionContext, att sdpapi.Attachment) {
+	p.deliverTicketItems(ctx, ac, []MediaItem{{Kind: MediaKindAttachment, Attachment: att}})
 }
 
-// deliverTicketInlineImage downloads and sends a single inline HTML image; returns false only on auth error.
-func (p *AttachmentsProvider) deliverTicketInlineImage(ctx context.Context, ac *ActionContext, img format.InlineImage) bool {
-	ui := p.uiConfig()
-	label := MediaItemShortName(MediaItem{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img})
-	file, err := p.sdp.DownloadInlineImage(ctx, ac.Token, img.Src, img.Index)
-	if err != nil {
-		HandleMediaDownloadError(
-			ctx,
-			ac.Bot,
-			ac.ChatID,
-			ui,
-			label,
-			p.sdp.TicketWebURL(ac.TicketID),
-			err,
-			ac.HandleSDPErr,
-			p.logger,
-		)
-		return !sdp.IsAuthError(err)
-	}
+func (p *AttachmentsProvider) deliverTicketInlineImage(ctx context.Context, ac *ActionContext, img format.InlineImage) {
+	p.deliverTicketItems(ctx, ac, []MediaItem{{Kind: MediaKindInlineImage, ImageIndex: img.Index, InlineImage: img}})
+}
 
-	display := fmt.Sprintf("Inline Image #%d", img.Index)
-	if img.Alt != "" {
-		display = fmt.Sprintf("Inline Image #%d (%s)", img.Index, img.Alt)
-	}
-	caption := FormatMediaCaption("🖼", display, "Ticket #"+ac.TicketID)
-	if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, p.logger); err != nil {
-		p.logger.Error("failed to send ticket inline image to telegram", "ticket_id", ac.TicketID, "index", img.Index, "err", err)
-	}
-	return true
+func (p *AttachmentsProvider) deliverTicketItems(ctx context.Context, ac *ActionContext, items []MediaItem) {
+	DeliverMediaItems(
+		ctx,
+		ac,
+		p.uiConfig(),
+		items,
+		"Ticket #"+ac.TicketID,
+		p.sdp.TicketWebURL(ac.TicketID),
+		func(dlCtx context.Context, item MediaItem) (*sdp.DownloadedFile, error) {
+			if item.Kind == MediaKindInlineImage {
+				return p.sdp.DownloadInlineImage(dlCtx, ac.Token, item.InlineImage.Src, item.ImageIndex)
+			}
+			return p.sdp.DownloadRequestAttachment(dlCtx, ac.Token, ac.TicketID, item.Attachment)
+		},
+		p.logger,
+	)
 }
 
 func (p *AttachmentsProvider) sendMissingNotice(ctx context.Context, ac *ActionContext, label string) {

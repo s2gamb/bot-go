@@ -78,10 +78,12 @@ func run() error {
 	tasksProvider.SetUIConfig(uiCfg)
 	attachmentsProvider := bot.NewAttachmentsProvider(sdpSvc, cfg.RequestsPerPage, logger)
 	attachmentsProvider.SetUIConfig(uiCfg)
+	conversationsProvider := bot.NewConversationsProvider(sdpSvc, cfg.RequestsPerPage, logger)
+	conversationsProvider.SetUIConfig(uiCfg)
 	createTicketProvider := bot.NewCreateTicketProvider(sdpSvc, logger)
 	createTicketProvider.SetUIConfig(uiCfg)
 
-	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger, tasksProvider, attachmentsProvider)
+	router := bot.NewRouter(techStore, sdpSvc, cfg.RequestsPerPage, logger, tasksProvider, attachmentsProvider, conversationsProvider)
 	router.RegisterListActionProviders(createTicketProvider)
 	router.SetTemplateFields(cfg.Instance.TemplateFields())
 	router.SetUIConfig(uiCfg)

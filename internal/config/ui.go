@@ -25,7 +25,8 @@ const (
 	ScreenTaskDetail       = "task_detail"
 	ScreenTaskEdit         = "task_edit"
 	ScreenAttachmentList   = "attachment_list"
-	ScreenNoteList         = "note_list"         // v2
+	ScreenNoteList         = "note_list"
+	ScreenNoteDetail       = "note_detail"
 	ScreenResolutionDetail = "resolution_detail" // v2
 )
 
@@ -109,6 +110,10 @@ var allowedScreenActions = map[string]map[string]struct{}{
 	ScreenNoteList: {
 		ActionAddNote: {},
 		ActionReply:   {},
+	},
+	ScreenNoteDetail: {
+		ActionAttachments: {},
+		ActionReply:       {},
 	},
 	ScreenResolutionDetail: {
 		ActionAttachments: {},
@@ -199,9 +204,11 @@ type TicketEditFlowsConfig struct {
 	AllowUnassign   *bool `json:"allow_unassign,omitempty"`
 }
 
-// NotesFlowsConfig configures default behavior in the v2 Notes & Conversations module.
+// NotesFlowsConfig configures behavior in the Notes & Conversations module.
 type NotesFlowsConfig struct {
 	DefaultVisibility string `json:"default_visibility,omitempty"`
+	ConfirmReply      *bool  `json:"confirm_reply,omitempty"`
+	ReplyIDDelimiter  string `json:"reply_id_delimiter,omitempty"`
 }
 
 // ResolutionFlowsConfig configures resolve behavior in the v2 Resolution module.
@@ -220,6 +227,7 @@ type LayoutsConfig struct {
 	TaskEdit         [][]string        `json:"task_edit,omitempty"`
 	AttachmentList   [][]string        `json:"attachment_list,omitempty"`
 	NoteList         [][]string        `json:"note_list,omitempty"`
+	NoteDetail       [][]string        `json:"note_detail,omitempty"`
 	ResolutionDetail [][]string        `json:"resolution_detail,omitempty"`
 	Labels           map[string]string `json:"labels,omitempty"`
 }
@@ -266,6 +274,8 @@ type ResolvedFlows struct {
 	TicketAllowUnassign   bool
 
 	NotesDefaultVisibility string
+	NotesConfirmReply      bool
+	NotesReplyIDDelimiter  string
 
 	ResolutionTransitionStatus string
 	ResolutionConfirmResolve   bool
@@ -330,6 +340,8 @@ func buildDefaultUIConfig() *UIConfig {
 			TicketAssignMeConfirm:          false,
 			TicketAllowUnassign:            true,
 			NotesDefaultVisibility:         NoteVisibilityPrivate,
+			NotesConfirmReply:              true,
+			NotesReplyIDDelimiter:          "##",
 			ResolutionTransitionStatus:     "",
 			ResolutionConfirmResolve:       true,
 		},
@@ -342,6 +354,7 @@ func buildDefaultUIConfig() *UIConfig {
 			ScreenTaskEdit:         {{ActionOwner}, {ActionStatus}, {ActionDescription}},
 			ScreenAttachmentList:   {{ActionDownloadAll}},
 			ScreenNoteList:         {{ActionAddNote, ActionReply}},
+			ScreenNoteDetail:       {{ActionAttachments}, {ActionReply}},
 			ScreenResolutionDetail: {{ActionAttachments}, {ActionEdit, ActionResolve}},
 		},
 		templateLayouts: make(map[string][][]string),
@@ -579,6 +592,10 @@ func validateAndBuildUIConfig(
 				return nil, fmt.Errorf("flows.notes.default_visibility: invalid value %q (allowed: %q, %q)", vis, NoteVisibilityPrivate, NoteVisibilityPublic)
 			}
 		}
+		ui.Flows.NotesConfirmReply = boolOrDefault(flows.Notes.ConfirmReply, ui.Flows.NotesConfirmReply)
+		if delim := strings.TrimSpace(flows.Notes.ReplyIDDelimiter); delim != "" {
+			ui.Flows.NotesReplyIDDelimiter = delim
+		}
 	}
 	if flows.Resolution != nil {
 		ui.Flows.ResolutionTransitionStatus = strings.TrimSpace(flows.Resolution.TransitionStatus)
@@ -598,6 +615,7 @@ func validateAndBuildUIConfig(
 		{ScreenTaskEdit, layouts.TaskEdit},
 		{ScreenAttachmentList, layouts.AttachmentList},
 		{ScreenNoteList, layouts.NoteList},
+		{ScreenNoteDetail, layouts.NoteDetail},
 		{ScreenResolutionDetail, layouts.ResolutionDetail},
 	}
 	for _, ov := range screenOverrides {

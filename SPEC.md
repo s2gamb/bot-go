@@ -48,6 +48,7 @@ bot-go/
 │   ├── sdp/
 │   │   ├── service.go           # Service-token sync methods + per-technician API operations
 │   │   ├── downloads.go         # Bounded (<=50 MB) SSRF-safe attachment, URL & inline image downloads
+│   │   ├── conversations.go     # Parallel start_index timeline merge, detail fetch, AddNote & Reply
 │   │   ├── filters.go           # Ticket list filter presets -> sdp.ListOptions / SearchCriterion
 │   │   └── statuses.go          # StatusRegistry, emoji inference, compact status picker codes
 │   ├── bot/
@@ -56,17 +57,20 @@ bot-go/
 │   │   ├── callback.go          # Compact stateless callback_data codecs (<= 64 bytes)
 │   │   ├── dialog.go            # Ephemeral TTL-backed PendingDialog state for text inputs
 │   │   ├── list_cache.go        # Per-technician, per-filter ticket bucket session cache
+│   │   ├── timeline_cache.go    # Per-technician, per-ticket 60s merged timeline session cache
 │   │   ├── media.go             # Shared MediaItem collector, 4-zone file picker & smart Telegram sender
 │   │   ├── auth_handler.go      # /auth <token>, /logout, /help, identity verification
 │   │   ├── list_handler.go      # /start, 4-zone Ticket List & Filter Picker dialog
 │   │   ├── detail_handler.go    # Ticket Detail view + DetailActionProvider & ListActionProvider
 │   │   ├── attachments_action.go# Ticket attachments & inline images provider ("a:att:...")
+│   │   ├── conversations_action.go # Unified Notes & Conversations timeline, detail, AddNote & Reply ("a:nts:...")
 │   │   ├── tasks_action.go      # Tasks module (list, detail, files, create, complete, edit, delete)
 │   │   ├── status_picker.go     # Reusable inline status selector keyboard
 │   │   └── tech_picker.go       # Reusable paginated support-rep selector keyboard
 │   └── format/
 │       ├── html.go              # SupportCenter HTML -> Telegram HTML sanitizer & [Image #N] extractor
 │       ├── ticket.go            # Ticket button labels, template UDF extraction, file summary & detail
+│       ├── notes.go             # Timeline labels, entry detail, note prompt & reply preview formatters
 │       └── tasks.go             # Task button labels, list header, file summary & detail formatter
 ├── config.json                  # Instance overrides, template fields, features, flows & layouts
 ├── Dockerfile
@@ -231,7 +235,9 @@ Optional `ticket_statuses` entries in `config.json` match synced statuses by `id
       "allow_unassign": true
     },
     "notes": {
-      "default_visibility": "private"
+      "default_visibility": "private",
+      "confirm_reply": true,
+      "reply_id_delimiter": "^@"
     },
     "resolution": {
       "transition_status": "",
@@ -260,6 +266,7 @@ Optional `ticket_statuses` entries in `config.json` match synced statuses by `id
     ],
     "attachment_list": [["download_all"]],
     "note_list": [["add_note", "reply"]],
+    "note_detail": [["attachments"], ["reply"]],
     "resolution_detail": [["edit", "resolve"]],
     "labels": {
       "tasks": "Tasks",
@@ -294,8 +301,9 @@ Every inline-keyboard screen renders top-to-bottom using the same four zones:
 | `task_list` | `a:tsk:` | `[["add"]]` | `add` | `[ Refresh • ] [ « Back to Ticket ]` |
 | `task_detail` | `a:tsk:` | `[["mark_done"], ["attachments"], ["edit"], ["delete"]]` | `mark_done`, `attachments`, `edit`, `status`, `owner`, `description`, `delete` | `[ Refresh • ] [ « Back to Tasks ]` + `[ « Back to Ticket ]` |
 | `task_edit` | `a:tsk:` | `[["owner"], ["status"], ["description"]]` | `owner`, `status`, `description`, `delete` | `[ « Back to Task ]` |
-| `attachment_list` | `a:att:` / `a:tsk:` | `[["download_all"]]` | `download_all` | `[ Refresh • ] [ « Back ... ]` |
-| `note_list` *(v2)* | `a:nts:` | `[["add_note", "reply"]]` | `add_note`, `reply` | `[ Refresh • ] [ « Back to Ticket ]` |
+| `attachment_list` | `a:att:` / `a:tsk:` / `a:nts:` | `[["download_all"]]` | `download_all` | `[ Refresh • ] [ « Back ... ]` |
+| `note_list` | `a:nts:` | `[["add_note", "reply"]]` | `add_note`, `reply` | `[ Refresh • ] [ « Back to Ticket ]` |
+| `note_detail` | `a:nts:` | `[["attachments"], ["reply"]]` | `attachments`, `reply` | `[ « Back to Notes ] [ « Back to Ticket ]` |
 | `resolution_detail` *(v2)* | `a:res:` | `[["attachments"], ["edit", "resolve"]]` | `attachments`, `edit`, `resolve` | `[ Refresh • ] [ « Back to Ticket ]` |
 
 ### 6.3 Stateless Callback Wire Protocol (`<= 64` Bytes)
@@ -336,6 +344,13 @@ Every inline-keyboard screen renders top-to-bottom using the same four zones:
 - **4-Zone Inline Picker (`ScreenAttachmentList`)**: Paginated per-item download buttons (`🖼`, `📕`, `📄`, `🗜`, `📎`), paginator row, `[ 📥 Download All (N) ]` (bounded to 10 items per batch to avoid Telegram flood limits), and contextual `« Back` navigation.
 - **Bounded Per-Technician Downloads & Smart Delivery**: Downloads execute with the technician's personal `authtoken`, strictly scoped to `SDP_BASE_URL` and capped at `50 MB` (`io.LimitReader`). Raster images (`jpeg`/`png`/`webp` `<= 10 MB` with valid aspect ratio `<= 20:1`) use `SendPhoto` (automatically falling back to `SendDocument` if Telegram rejects image dimensions), while all other files `<= 50 MB` use `SendDocument`. Every delivered media message carries a stateless `[ 🗑 Close ]` (`mc`) button that calls `DeleteMessage` (gracefully stripping stale markup if the message is `> 48h` old) while leaving the active SPA message intact.
 
+### 7.5 Notes & Conversations (`a:nts:`)
+- **Exposed `ticket_detail` Button**: `notes` (`💬 Notes`, or `💬 Notes •` when `req.HasNotes` is true).
+- **Unified Timeline (`ScreenNoteList`)**: Fetches `/notes` and `/conversations` in parallel via `start_index` pagination (up to 300 rows per source, cached per `(user, ticket)` for 60s), drops any duplicate `type="note"` conversations, and sorts newest-first with type badges (`🔒` private note, `🌐` public note, `📧` reply, `📩` customer email, `📨` notification). `Refresh •` (`r:<page>`) clears the ticket's timeline cache and refetches live.
+- **Entry Detail (`ScreenNoteDetail`, `v:<k><id>:<page>`)**: Resolves full note HTML (`GetNote`) or email payload (`GetConversationContent(content_url)` / `GetConversation`), displays author/time/To/CC/Files summary and `[Image #N]` markers, and reuses the shared `📎 Files (N)` attachment picker (`f:` / `fx:` / `fi:` / `fall:`) and `DeliverMediaItems` sender.
+- **Add Note (`add` / `vis`)**: Text dialog with an inline `🔒 Private ⇄ 🌐 Public` toggle (defaulting to `flows.notes.default_visibility`), deleting the technician's text message and posting `PlainTextToHTML` to `POST /notes`.
+- **Reply to Requester (`rp` / `rp:<k><id>:<page>` / `snd` / `edt`)**: Emails the requester (plus the referenced email's CC list when replying to a specific conversation), formats subjects with `flows.notes.reply_id_delimiter` (e.g., `Re: [Request ID :^@<id>^@] : <subject>`), and displays a `[ ✅ Send ] [ ✏️ Edit ] [ « Cancel ]` confirmation preview when `flows.notes.confirm_reply` is `true`.
+
 ---
 
 ## 8. Canonical v2 Module Contracts
@@ -351,14 +366,7 @@ New modules plug into `Router` by implementing `DetailActionProvider` (or `ListA
   - `st` / `ss:<code>`: Uses `BuildStatusPickerKeyboard` backed by `StatusRegistry.TicketOptions()` and `ResolveTicketCode(code)`.
   - `ot:<repPage>` / `os:<techID|0>`: Uses `BuildTechPickerKeyboard` backed by `SupportRepStore`, honoring `flows.ticket_edit.allow_unassign`.
 
-### 8.2 Notes & Conversations (`ActionRouteNotes = "nts"`)
-- **Exposed `ticket_detail` Button**: `notes` (`Notes`).
-- **Screens & Sub-routes**:
-  - `ScreenNoteList` (`""` / `p:<notePage>`): 4-zone list of request notes/conversations → Paginator → Zone 3 `[["add_note", "reply"]]` → Footer `[ Refresh • ] [ « Back to Ticket ]`.
-  - `v:<noteID>:<notePage>`: Sanitized full note/message view with author, timestamp, visibility badge (`🔒 Private` / `🌐 Public`), and `[ « Back to Notes ]`.
-  - `add` / `rep`: `TextInputProvider` dialogs creating an internal/public note (`Requests.AddNote`, honoring `flows.notes.default_visibility` and optional `vis:pub`/`vis:prv` toggle) or replying to the requester.
-
-### 8.3 Resolution (`ActionRouteResolution = "res"`)
+### 8.2 Resolution (`ActionRouteResolution = "res"`)
 - **Exposed `ticket_detail` Button**: `resolution` (`Resolution`).
 - **Screen & Sub-routes (`ScreenResolutionDetail`)**:
   - `""`: Displays current sanitized ticket resolution (or empty state) with Zone 3 `[["edit", "resolve"]]` and Footer `[ Refresh • ] [ « Back to Ticket ]`.

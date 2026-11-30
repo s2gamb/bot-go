@@ -115,6 +115,12 @@ type TextInputProvider interface {
 	HandleCancel(ctx context.Context, tc *TextContext)
 }
 
+// UserCacheClearer is an optional interface implemented by providers holding per-user session caches
+// so Router.InvalidateUserListCache clears them on /logout, /auth, /start, and SDP auth errors.
+type UserCacheClearer interface {
+	ClearUserCache(userID int64)
+}
+
 func (r *Router) isDetailModuleEnabled(routeID string) bool {
 	ui := r.uiConfig()
 	switch routeID {

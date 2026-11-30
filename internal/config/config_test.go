@@ -66,12 +66,16 @@ func TestRepositoryConfigJSON_IsValid(t *testing.T) {
 	wantDetail := [][]string{{ActionMarkDone}, {ActionAttachments}, {ActionEdit}, {ActionDelete}}
 	wantEdit := [][]string{{ActionOwner}, {ActionStatus}, {ActionDescription}}
 	wantAttList := [][]string{{ActionDownloadAll}}
+	wantNoteDetail := [][]string{{ActionAttachments}, {ActionReply}}
 	for name, ui := range map[string]*UIConfig{
 		"DefaultUIConfig": DefaultUIConfig(),
 		"config.json":     ic.UIConfig(),
 	} {
 		if !ui.Features.AttachmentsEnabled {
 			t.Fatalf("%s expected AttachmentsEnabled=true by default", name)
+		}
+		if !ui.Flows.NotesConfirmReply {
+			t.Fatalf("%s expected NotesConfirmReply=true by default", name)
 		}
 		if got := ui.ScreenGrid(ScreenTicketDetail); !reflect.DeepEqual(got, wantTicketDetail) {
 			t.Fatalf("%s ScreenTicketDetail: got %+v, want %+v", name, got, wantTicketDetail)
@@ -85,6 +89,12 @@ func TestRepositoryConfigJSON_IsValid(t *testing.T) {
 		if got := ui.ScreenGrid(ScreenAttachmentList); !reflect.DeepEqual(got, wantAttList) {
 			t.Fatalf("%s ScreenAttachmentList: got %+v, want %+v", name, got, wantAttList)
 		}
+		if got := ui.ScreenGrid(ScreenNoteDetail); !reflect.DeepEqual(got, wantNoteDetail) {
+			t.Fatalf("%s ScreenNoteDetail: got %+v, want %+v", name, got, wantNoteDetail)
+		}
+	}
+	if ic.UIConfig().Flows.NotesReplyIDDelimiter != "^@" {
+		t.Fatalf("expected shipped config.json NotesReplyIDDelimiter '^@', got %q", ic.UIConfig().Flows.NotesReplyIDDelimiter)
 	}
 }
 

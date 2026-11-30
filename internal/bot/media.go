@@ -531,6 +531,57 @@ func HandleMediaDownloadError(
 	})
 }
 
+// MediaDownloader fetches the binary payload for a single MediaItem using the technician's token.
+type MediaDownloader func(ctx context.Context, item MediaItem) (*sdp.DownloadedFile, error)
+
+// DeliverMediaItems downloads and sends each item in items via SendDownloadedFile, reporting
+// individual download errors cleanly and stopping immediately if an SDP auth error occurs.
+func DeliverMediaItems(
+	ctx context.Context,
+	ac *ActionContext,
+	ui *config.UIConfig,
+	items []MediaItem,
+	contextLabel string,
+	webURL string,
+	download MediaDownloader,
+	logger *slog.Logger,
+) {
+	for _, item := range items {
+		label := MediaItemShortName(item)
+		file, err := download(ctx, item)
+		if err != nil {
+			HandleMediaDownloadError(
+				ctx,
+				ac.Bot,
+				ac.ChatID,
+				ui,
+				label,
+				webURL,
+				err,
+				ac.HandleSDPErr,
+				logger,
+			)
+			if sdp.IsAuthError(err) {
+				return
+			}
+			continue
+		}
+
+		var icon, display string
+		if item.Kind == MediaKindInlineImage {
+			icon = "🖼"
+			display = label
+		} else {
+			icon = attachmentEmoji(file.Filename, file.ContentType)
+			display = file.Filename
+		}
+		caption := FormatMediaCaption(icon, display, contextLabel)
+		if err := SendDownloadedFile(ctx, ac.Bot, ac.ChatID, ui, caption, file, logger); err != nil && logger != nil {
+			logger.Error("failed to send downloaded media to telegram", "context", contextLabel, "filename", file.Filename, "err", err)
+		}
+	}
+}
+
 func findAttachmentByID(atts []sdpapi.Attachment, id string) (sdpapi.Attachment, bool) {
 	id = strings.TrimSpace(id)
 	if id == "" {

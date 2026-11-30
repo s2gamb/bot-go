@@ -98,12 +98,19 @@ func (r *Router) SetUIConfig(ui *config.UIConfig) {
 	r.ui = ui
 }
 
-// InvalidateUserListCache clears all cached ticket list buckets for a Telegram user.
+// InvalidateUserListCache clears all cached ticket list buckets and provider session caches for a Telegram user.
 func (r *Router) InvalidateUserListCache(userID int64) {
-	if r == nil || r.listCache == nil {
+	if r == nil {
 		return
 	}
-	r.listCache.ClearUser(userID)
+	if r.listCache != nil {
+		r.listCache.ClearUser(userID)
+	}
+	for _, p := range r.actionOrder {
+		if clearer, ok := p.(UserCacheClearer); ok {
+			clearer.ClearUserCache(userID)
+		}
+	}
 }
 
 func (r *Router) uiConfig() *config.UIConfig {
