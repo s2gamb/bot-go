@@ -21,7 +21,7 @@ import (
 	"github.com/s2gamb/bot-go/internal/crypto"
 	"github.com/s2gamb/bot-go/internal/sdp"
 	"github.com/s2gamb/bot-go/internal/store"
-	sdpapi "github.com/s2gamb/sdp-go"
+	sdpapi "github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 func buildValidPNGBytes(t *testing.T, w, h int) []byte {

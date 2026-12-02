@@ -1,7 +1,7 @@
 package sdp
 
 import (
-	"github.com/s2gamb/sdp-go"
+	"github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 // FilterKind identifies one of the ticket list filter presets.

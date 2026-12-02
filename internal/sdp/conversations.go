@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/s2gamb/sdp-go"
+	"github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 // TimelineKind identifies whether a unified timeline entry comes from /notes or /conversations.

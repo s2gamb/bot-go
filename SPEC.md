@@ -16,7 +16,7 @@
 
 - **Language**: Go `1.25.5` (`github.com/s2gamb/bot-go`)
 - **Telegram Bot Framework**: `github.com/go-telegram/bot` (`v1.28.0+`)
-- **SupportCenter Plus Client**: `github.com/s2gamb/sdp-go`
+- **SupportCenter Plus Client**: `github.com/s2gamb/bot-go/pkg/sdp`
 - **Database**: Embedded SQLite via pure-Go `modernc.org/sqlite` (WAL mode, `CGO_ENABLED=0`)
 - **Encryption**: AES-256-GCM for encrypting per-technician `authtoken` credentials at rest
 - **HTML Sanitization**: `golang.org/x/net/html` converting SupportCenter HTML into safe Telegram HTML

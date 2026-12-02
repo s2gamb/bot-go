@@ -10,7 +10,7 @@ import (
 	tgbot "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/s2gamb/bot-go/internal/store"
-	sdpgo "github.com/s2gamb/sdp-go"
+	sdpgo "github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 func (r *Router) handleAuthCommand(ctx context.Context, b *tgbot.Bot, update *models.Update) {

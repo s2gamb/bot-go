@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/s2gamb/sdp-go"
+	"github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 func TestFormatTaskButtonLabel(t *testing.T) {

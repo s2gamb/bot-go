@@ -17,7 +17,7 @@ import (
 	"github.com/s2gamb/bot-go/internal/config"
 	"github.com/s2gamb/bot-go/internal/format"
 	"github.com/s2gamb/bot-go/internal/sdp"
-	sdpapi "github.com/s2gamb/sdp-go"
+	sdpapi "github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 // MediaKind distinguishes explicit SDP file attachments from inline HTML <img> elements.

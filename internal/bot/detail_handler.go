@@ -8,7 +8,7 @@ import (
 	"github.com/s2gamb/bot-go/internal/config"
 	"github.com/s2gamb/bot-go/internal/sdp"
 	"github.com/s2gamb/bot-go/internal/store"
-	sdpapi "github.com/s2gamb/sdp-go"
+	sdpapi "github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 // Canonical compact callback route IDs (<= 3 chars to preserve the 64-byte Telegram callback budget).

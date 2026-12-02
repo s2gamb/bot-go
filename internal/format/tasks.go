@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/s2gamb/sdp-go"
+	"github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 // TaskButtonLabel produces a concise single-line label for a task inline button using configured task status emojis.

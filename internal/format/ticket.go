@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	botsdp "github.com/s2gamb/bot-go/internal/sdp"
-	"github.com/s2gamb/sdp-go"
+	"github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 const (

@@ -12,7 +12,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	sdpapi "github.com/s2gamb/sdp-go"
+	sdpapi "github.com/s2gamb/bot-go/pkg/sdp"
 )
 
 func encodeTestPNG(t *testing.T, width, height int) []byte {
